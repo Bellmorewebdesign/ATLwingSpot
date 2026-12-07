@@ -22,9 +22,7 @@ API_ID="${API_ID:-jva4k2azf7}"
 TABLE="${RATE_LIMIT_TABLE:-atl-franchise-form-ratelimit}"
 POLICY_NAME="atl-franchise-form-ratelimit"
 ALLOWED_ORIGIN="${ALLOWED_ORIGIN:-https://bellmorewebdesign.github.io}"
-TURNSTILE_HOSTNAMES="${TURNSTILE_HOSTNAMES:-bellmorewebdesign.github.io}"
-# The handler allows 5s for the call to Cloudflare, so the function itself
-# needs more than AWS's 3s default or the invocation dies mid-verification.
+# DynamoDB plus SES can occasionally take longer than AWS's 3s default.
 MIN_LAMBDA_TIMEOUT="${MIN_LAMBDA_TIMEOUT:-15}"
 
 # Best-effort API-level throttling. Not the real limiter; see README.
@@ -129,21 +127,21 @@ QUEUE_URL="${SUBMISSIONS_QUEUE_URL:-$(aws cloudformation describe-stacks \
   --output text 2>/dev/null || true)}"
 [[ "$QUEUE_URL" == "None" ]] && QUEUE_URL=""
 
-MERGED="$(python3 - "$CURRENT_ENV" "$TABLE" "$NEW_SECRET" "$TURNSTILE_HOSTNAMES" "$QUEUE_URL" <<'PY'
+MERGED="$(python3 - "$CURRENT_ENV" "$TABLE" "$NEW_SECRET" "$QUEUE_URL" <<'PY'
 import json, sys
 current = json.loads(sys.argv[1]) if sys.argv[1] not in ("", "None", "null") else {}
-table, generated, hostnames, queue_url = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+table, generated, queue_url = sys.argv[2], sys.argv[3], sys.argv[4]
 
-# Existing values win: this must never clobber SES_FROM, FRANCHISE_RECIPIENT,
-# or a RATE_LIMIT_SECRET that is already in place and already has live
-# buckets hanging off it.
+# Existing values win: this must never clobber SES_FROM or a RATE_LIMIT_SECRET
+# that is already in place and already has live buckets hanging off it.
+#
+# The recipient is not an environment variable any more: it is fixed in
+# lambda_function.py as contactus@atlwingspot.com. Turnstile is gone too.
+# Variables left over from either are reported below, not deleted, so a
+# rollback to the previous code still finds what it needs.
+OBSOLETE = ("FRANCHISE_RECIPIENT", "TURNSTILE_SECRET", "TURNSTILE_HOSTNAMES",
+            "TURNSTILE_ACTION", "TURNSTILE_TIMEOUT_SECONDS")
 defaults = {
-    # TURNSTILE_SECRET is deliberately absent. It is already set, and inventing
-    # a placeholder for it would replace a working secret with a broken one on
-    # any environment where the read came back empty.
-    "TURNSTILE_HOSTNAMES": hostnames,
-    "TURNSTILE_ACTION": "franchise",
-    "TURNSTILE_TIMEOUT_SECONDS": "5",
     "RATE_LIMIT_TABLE": table,
     "RATE_LIMIT_SECRET": generated,
     "MIN_INTERVAL_SECONDS": "60",
@@ -162,7 +160,8 @@ merged.update({k: v for k, v in current.items() if v not in (None, "")})
 print(json.dumps({
     "vars": merged,
     "added": added,
-    "has_turnstile_secret": bool(current.get("TURNSTILE_SECRET")),
+    "obsolete": [k for k in OBSOLETE if k in current],
+    "has_ses_from": bool(current.get("SES_FROM")),
 }))
 PY
 )"
@@ -180,15 +179,16 @@ else
   ok "submissions archive: off (no ${ARCHIVE_STACK} stack found; the form only emails)"
 fi
 
-HAS_TS="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["has_turnstile_secret"])' "$MERGED")"
-if [[ "$HAS_TS" == "True" ]]; then
-  ok "TURNSTILE_SECRET already present, left untouched"
-else
-  printf '    \033[31m!! TURNSTILE_SECRET is NOT set on this function.\033[0m\n'
-  ok "   The handler fails closed without it: the form will return 503 and"
-  ok "   send nothing. Set it from the Cloudflare dashboard, then re-run:"
-  ok "   aws lambda update-function-configuration --function-name ${FUNCTION} \\"
-  ok "     --region ${REGION} --environment ... (merge, do not replace)"
+OBSOLETE="$(python3 -c 'import json,sys; print(" ".join(json.loads(sys.argv[1])["obsolete"]))' "$MERGED")"
+if [[ -n "$OBSOLETE" ]]; then
+  ok "no longer read by the handler (left in place for rollback): ${OBSOLETE}"
+  ok "   remove them once the new code is verified; see README"
+fi
+HAS_FROM="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["has_ses_from"])' "$MERGED")"
+if [[ "$HAS_FROM" != "True" ]]; then
+  printf '    \033[31m!! SES_FROM is NOT set on this function.\033[0m\n'
+  ok "   The handler returns 503 and sends nothing until it is set to a"
+  ok "   verified SES identity."
 fi
 
 # ----------------------------------------------------------- function timeout
@@ -201,7 +201,7 @@ else
   aws lambda update-function-configuration --function-name "$FUNCTION" --region "$REGION" \
     --timeout "$MIN_LAMBDA_TIMEOUT" >/dev/null
   aws lambda wait function-updated-v2 --function-name "$FUNCTION" --region "$REGION"
-  ok "raised ${CUR_TIMEOUT}s -> ${MIN_LAMBDA_TIMEOUT}s, so the call to Cloudflare has room"
+  ok "raised ${CUR_TIMEOUT}s -> ${MIN_LAMBDA_TIMEOUT}s"
 fi
 
 # ------------------------------------------------------------- function code

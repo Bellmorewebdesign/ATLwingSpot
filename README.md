@@ -78,8 +78,9 @@ It posts to an API Gateway endpoint in front of a Lambda, which validates the
 submission, rate limits it in DynamoDB and emails it on with SES. The form
 sends first name, last name, email, phone and state/territory, plus an empty
 honeypot field; it has no Message field and no Cloudflare Turnstile widget
-(both removed at the client's request). The backend must accept a submission
-without a Turnstile token before this frontend can go live; see
+(both removed at the client's request). Every enquiry goes to
+contactus@atlwingspot.com only, a recipient fixed in the Lambda. Deploy the
+Lambda before publishing a frontend that sends no Turnstile token; see
 `aws/franchise-form/`. The handler,
 its tests and an idempotent setup script live in
 [`aws/franchise-form/`](aws/franchise-form/README.md).
