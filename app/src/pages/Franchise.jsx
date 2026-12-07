@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import { asset } from '../lib/asset'
 import { Seo } from '../components/Seo'
 import { PAGES } from '../data/routes'
-import { TURNSTILE_SITE_KEY } from '../data/site'
 import { Reveal } from '../components/Reveal'
 import { InquiryForm } from '../components/InquiryForm'
 import {
@@ -240,7 +239,6 @@ const FIELDS = [
   { name: 'email', label: 'Email', type: 'email', required: true, autoComplete: 'email' },
   { name: 'phone', label: 'Phone', type: 'tel', required: true, autoComplete: 'tel' },
   { name: 'territory', label: 'State or territory of interest', type: 'text', required: true, placeholder: 'e.g. New Jersey' },
-  { name: 'message', label: 'Tell us about your market', type: 'textarea', full: true },
 ]
 
 export default function Franchise() {
@@ -315,7 +313,6 @@ export default function Franchise() {
               submitLabel="Request information"
               submit={submitFranchiseInquiry}
               honeypot="contactReason2"
-              captcha={{ siteKey: TURNSTILE_SITE_KEY, action: 'franchise' }}
               cooldownRemaining={cooldownRemaining}
               onCooldownStart={startCooldown}
               successTitle="Request sent."

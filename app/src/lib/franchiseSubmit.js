@@ -84,7 +84,7 @@ function retryAfterFrom(res, payload) {
  */
 export async function submitFranchiseInquiry(
   values,
-  { honeypotName, honeypotValue = '', turnstileToken = '' } = {}
+  { honeypotName, honeypotValue = '' } = {}
 ) {
   const payload = {
     firstName: values.firstName ?? '',
@@ -92,10 +92,8 @@ export async function submitFranchiseInquiry(
     email: values.email ?? '',
     phone: values.phone ?? '',
     territory: values.territory ?? '',
-    message: values.message ?? '',
   }
   if (honeypotName) payload[honeypotName] = honeypotValue
-  payload.turnstileToken = turnstileToken
 
   let res
   try {
@@ -136,17 +134,17 @@ export async function submitFranchiseInquiry(
     )
   }
   if (res.status === 413) {
-    throw new SubmitError('That message is too long. Please shorten it and try again.', {
+    throw new SubmitError('That submission is too long. Please shorten it and try again.', {
       code: 'too_large',
     })
   }
   if (res.status === 403) {
-    // The challenge did not verify. The widget has already been reset by the
-    // time this is shown, so trying again is worth a go.
+    // Deliberately not the server's own wording: there is no longer anything
+    // on this form the visitor could fix, so a "try the check again" message
+    // would only send them in circles.
     throw new SubmitError(
-      (payloadBack && payloadBack.message) ||
-        'That verification did not go through. Please try again.',
-      { code: 'captcha' }
+      'We could not accept that submission right now. Please try again later.',
+      { code: 'forbidden' }
     )
   }
   if (res.status === 503) {
