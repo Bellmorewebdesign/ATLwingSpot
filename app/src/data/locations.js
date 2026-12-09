@@ -42,8 +42,9 @@
 //     them when the shop gives them.
 //   - Brooklyn opened December 2026; address, phone and hours from the client.
 //     Its ZIP (11209, Bay Ridge) was looked up from the street address.
-//   - Nutley is open (client, December 2026) but is in NOW_OPEN below, not
-//     LOCATIONS, until we have its address, phone and hours.
+//   - Nutley opened December 2026; address and hours from the client. Its ZIP
+//     (07110) was looked up from the street address. No phone yet: add it
+//     when the shop gives one.
 //   - Pittsburgh's hours (daily 11am to 3am) were confirmed by the client in
 //     November 2026. Its Google listing still says 11am to 10pm.
 //
@@ -68,6 +69,7 @@ export const LOCATIONS = [
   { id: 'jersey-city', name: 'Jersey City', street: '588 West Side Ave', city: 'Jersey City', state: 'NJ', zip: '07304', area: 'Hudson County', phone: '(201) 356-9139', hours: null },
   { id: 'linden', name: 'Linden', street: '1600 E St Georges Ave', city: 'Linden', state: 'NJ', zip: '07036', area: 'Union County', phone: '(609) 689-5201', hours: 'Daily 11am–midnight' },
   { id: 'south-orange', name: 'South Orange', street: '319 S Orange Ave', city: 'South Orange Village', state: 'NJ', zip: '07079', area: 'Essex County, South Orange Avenue', phone: '(973) 275-1234', hours: 'Daily 11am–1am' },
+  { id: 'nutley', name: 'Nutley', street: '287 Franklin Ave', city: 'Nutley', state: 'NJ', zip: '07110', area: 'Essex County', phone: null, hours: 'Daily 10am–midnight' },
   { id: 'pittsburgh', name: 'Pittsburgh', street: '412 Semple St', city: 'Pittsburgh', state: 'PA', zip: '15213', area: 'Oakland, Allegheny County', phone: '(412) 282-8268', hours: 'Daily 11am–3am' },
   { id: 'frisco', name: 'Frisco', street: '6363 Dallas Pkwy, Suite 107', city: 'Frisco', state: 'TX', zip: '75034', area: 'Dallas, DFW, Collin County', phone: '(214) 308-9704', hours: 'Sun–Thu 10:30am–11pm · Fri–Sat 10:30am–2am' },
   { id: 'redlands', name: 'Redlands', street: '1755 E Lugonia Ave, Suite 210', city: 'Redlands', state: 'CA', zip: '92374', area: 'Inland Empire, San Bernardino County', phone: '(909) 321-4746', hours: 'Sun–Thu 11am–midnight · Fri–Sat 11am–1am' },
@@ -81,9 +83,7 @@ export const LOCATIONS = [
 // and hours we do not have yet. Shown on the locations page under "Now open",
 // with the brand Order Now link. When the details arrive, move each into
 // LOCATIONS and delete it here.
-export const NOW_OPEN = [
-  { city: 'Nutley', state: 'NJ' },
-]
+export const NOW_OPEN = []
 
 export const COMING_SOON = [
   { city: 'Centereach', state: 'NY' },
