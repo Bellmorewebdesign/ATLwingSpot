@@ -26,6 +26,18 @@
   font-size: clamp(1.15rem, 2.4vw, 1.5rem);
   line-height: 1;
 }
+.soon__state--inline { margin-left: 0.6rem; }
+.soon__order {
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--fg);
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+  white-space: nowrap;
+}
+.soon__order:hover { color: var(--orange-deep); }
 .soon__state {
   font-size: 0.74rem;
   font-weight: 700;

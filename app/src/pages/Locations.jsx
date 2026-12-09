@@ -2,7 +2,8 @@ import { Seo } from '../components/Seo'
 import { PAGES } from '../data/routes'
 import { locationsData } from '../data/structuredData'
 import { LocationFinder } from '../components/LocationFinder'
-import { LOCATIONS, COMING_SOON } from '../data/locations'
+import { LOCATIONS, COMING_SOON, NOW_OPEN } from '../data/locations'
+import { ORDER_URL, ORDER_LABEL } from '../data/site'
 import './Locations.css'
 
 const LOCATIONS_DATA = locationsData()
@@ -20,6 +21,27 @@ export default function Locations() {
       {/* One search box: the finder takes a ZIP (closest shops) or a town name. */}
       <div className="wrap locs__body">
         <LocationFinder />
+
+        {/* Open, but no address or hours on file yet: city and state only. */}
+        {NOW_OPEN.length > 0 && (
+          <section className="soon soon--open" aria-labelledby="open-h">
+            <h2 className="dsp soon__h" id="open-h">Now open</h2>
+            <p className="soon__sub">Our newest shops are serving now.</p>
+            <ul className="soon__list">
+              {NOW_OPEN.map((s) => (
+                <li key={`${s.city}-${s.state}`} className="soon__item">
+                  <span>
+                    <span className="soon__city">{s.city}</span>
+                    <span className="soon__state soon__state--inline">{s.state}</span>
+                  </span>
+                  <a className="soon__order" href={ORDER_URL} target="_blank" rel="noopener noreferrer">
+                    {ORDER_LABEL}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         {/* Announced shops that are not open yet: city and state only. */}
         <section className="soon" aria-labelledby="soon-h">

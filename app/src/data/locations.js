@@ -38,8 +38,10 @@
 // shop on Snackpass.
 //
 // Still open:
-//   - Jersey City is temporarily closed and has no hours. Add them, and remove
-//     tempClosed, when it reopens.
+//   - Jersey City reopened (client, December 2026) but has no hours yet. Add
+//     them when the shop gives them.
+//   - Brooklyn and Nutley are open (client, December 2026) but are in
+//     NOW_OPEN below, not LOCATIONS, until we have an address, phone and hours.
 //   - Pittsburgh's hours (daily 11am to 3am) were confirmed by the client in
 //     November 2026. Its Google listing still says 11am to 10pm.
 //
@@ -60,7 +62,7 @@ export const LOCATIONS = [
   { id: 'north-babylon', name: 'North Babylon', street: '1290 Deer Park Ave', city: 'North Babylon', state: 'NY', zip: '11703', area: 'Long Island, Suffolk', phone: '(631) 940-8916', hours: 'Daily 11am–midnight' },
   { id: 'jamaica', name: 'Jamaica', street: '87-17 Lefferts Blvd', city: 'Jamaica', state: 'NY', zip: '11418', area: 'Queens, Richmond Hill', phone: '(718) 674-6034', hours: 'Sun–Thu 11am–midnight · Fri–Sat 11am–2am' },
   { id: 'manhattan', name: 'Manhattan', street: '2128 2nd Ave, Front A', city: 'New York', state: 'NY', zip: '10029', area: 'Manhattan, East Harlem, NYC', phone: '(646) 454-9162', hours: 'Daily 11am–4am' },
-  { id: 'jersey-city', name: 'Jersey City', street: '588 West Side Ave', city: 'Jersey City', state: 'NJ', zip: '07304', area: 'Hudson County', phone: '(201) 356-9139', hours: null, tempClosed: true },
+  { id: 'jersey-city', name: 'Jersey City', street: '588 West Side Ave', city: 'Jersey City', state: 'NJ', zip: '07304', area: 'Hudson County', phone: '(201) 356-9139', hours: null },
   { id: 'linden', name: 'Linden', street: '1600 E St Georges Ave', city: 'Linden', state: 'NJ', zip: '07036', area: 'Union County', phone: '(609) 689-5201', hours: 'Daily 11am–midnight' },
   { id: 'south-orange', name: 'South Orange', street: '319 S Orange Ave', city: 'South Orange Village', state: 'NJ', zip: '07079', area: 'Essex County, South Orange Avenue', phone: '(973) 275-1234', hours: 'Daily 11am–1am' },
   { id: 'pittsburgh', name: 'Pittsburgh', street: '412 Semple St', city: 'Pittsburgh', state: 'PA', zip: '15213', area: 'Oakland, Allegheny County', phone: '(412) 282-8268', hours: 'Daily 11am–3am' },
@@ -72,11 +74,18 @@ export const LOCATIONS = [
 // and state only: no address, phone or hours until a shop opens, at which point
 // it moves into LOCATIONS above (and the ZIP table is rebuilt). They are listed
 // on the locations page and are not part of the ZIP lookup or the shop count.
-export const COMING_SOON = [
+// Shops the client says have opened (December 2026) but whose address, phone
+// and hours we do not have yet. Shown on the locations page under "Now open",
+// with the brand Order Now link. When the details arrive, move each into
+// LOCATIONS and delete it here.
+export const NOW_OPEN = [
   { city: 'Brooklyn', state: 'NY' },
+  { city: 'Nutley', state: 'NJ' },
+]
+
+export const COMING_SOON = [
   { city: 'Centereach', state: 'NY' },
   { city: 'Farmingdale', state: 'NY' },
-  { city: 'Nutley', state: 'NJ' },
   { city: 'Sewell', state: 'NJ' },
   { city: 'Towson', state: 'MD' },
   { city: 'Greenfield', state: 'WI' },
