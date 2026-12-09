@@ -40,8 +40,10 @@
 // Still open:
 //   - Jersey City reopened (client, December 2026) but has no hours yet. Add
 //     them when the shop gives them.
-//   - Brooklyn and Nutley are open (client, December 2026) but are in
-//     NOW_OPEN below, not LOCATIONS, until we have an address, phone and hours.
+//   - Brooklyn opened December 2026; address, phone and hours from the client.
+//     Its ZIP (11209, Bay Ridge) was looked up from the street address.
+//   - Nutley is open (client, December 2026) but is in NOW_OPEN below, not
+//     LOCATIONS, until we have its address, phone and hours.
 //   - Pittsburgh's hours (daily 11am to 3am) were confirmed by the client in
 //     November 2026. Its Google listing still says 11am to 10pm.
 //
@@ -62,6 +64,7 @@ export const LOCATIONS = [
   { id: 'north-babylon', name: 'North Babylon', street: '1290 Deer Park Ave', city: 'North Babylon', state: 'NY', zip: '11703', area: 'Long Island, Suffolk', phone: '(631) 940-8916', hours: 'Daily 11am–midnight' },
   { id: 'jamaica', name: 'Jamaica', street: '87-17 Lefferts Blvd', city: 'Jamaica', state: 'NY', zip: '11418', area: 'Queens, Richmond Hill', phone: '(718) 674-6034', hours: 'Sun–Thu 11am–midnight · Fri–Sat 11am–2am' },
   { id: 'manhattan', name: 'Manhattan', street: '2128 2nd Ave, Front A', city: 'New York', state: 'NY', zip: '10029', area: 'Manhattan, East Harlem, NYC', phone: '(646) 454-9162', hours: 'Daily 11am–4am' },
+  { id: 'brooklyn', name: 'Brooklyn', street: '7504 5th Ave', city: 'Brooklyn', state: 'NY', zip: '11209', area: 'Bay Ridge, NYC', phone: '(718) 887-2060', hours: 'Daily 11am–1am' },
   { id: 'jersey-city', name: 'Jersey City', street: '588 West Side Ave', city: 'Jersey City', state: 'NJ', zip: '07304', area: 'Hudson County', phone: '(201) 356-9139', hours: null },
   { id: 'linden', name: 'Linden', street: '1600 E St Georges Ave', city: 'Linden', state: 'NJ', zip: '07036', area: 'Union County', phone: '(609) 689-5201', hours: 'Daily 11am–midnight' },
   { id: 'south-orange', name: 'South Orange', street: '319 S Orange Ave', city: 'South Orange Village', state: 'NJ', zip: '07079', area: 'Essex County, South Orange Avenue', phone: '(973) 275-1234', hours: 'Daily 11am–1am' },
@@ -79,7 +82,6 @@ export const LOCATIONS = [
 // with the brand Order Now link. When the details arrive, move each into
 // LOCATIONS and delete it here.
 export const NOW_OPEN = [
-  { city: 'Brooklyn', state: 'NY' },
   { city: 'Nutley', state: 'NJ' },
 ]
 
