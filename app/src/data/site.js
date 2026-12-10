@@ -24,6 +24,12 @@ export const CATERING_URL = 'https://www.doordash.com/search/store/atl%20wing%20
 export const FRANCHISE_ENDPOINT =
   'https://jva4k2azf7.execute-api.us-east-1.amazonaws.com/franchise'
 
+// The contact form posts here: a separate route and Lambda on the same API
+// (aws/contact-form/). The recipient, contactus@atlwingspot.com, is fixed in
+// that Lambda and never reaches the browser.
+export const CONTACT_ENDPOINT =
+  'https://jva4k2azf7.execute-api.us-east-1.amazonaws.com/contact'
+
 // Cloudflare Turnstile. This is the PUBLIC site key: it is meant to be in the
 // page, it identifies the widget and nothing else. The secret that verifies a
 // token lives only in the Lambda's TURNSTILE_SECRET and must never appear here.

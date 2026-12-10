@@ -4,6 +4,7 @@ import { LOCATIONS } from '../data/locations'
 import { Seo } from '../components/Seo'
 import { PAGES } from '../data/routes'
 import { InquiryForm } from '../components/InquiryForm'
+import { submitContact, cooldownRemaining, startCooldown } from '../lib/contactSubmit'
 import { Instagram, TikTok, ArrowUpRight } from '../components/Icons'
 import './Contact.css'
 
@@ -20,7 +21,6 @@ const FIELDS = [
     options: LOCATIONS.map((l) => `${l.name}, ${l.city}, ${l.state}`),
     placeholder: 'Pick a location',
   },
-  { name: 'message', label: 'Message', type: 'textarea', full: true, required: true },
 ]
 
 export default function Contact() {
@@ -50,14 +50,24 @@ export default function Contact() {
         </div>
 
         <div className="contact__card">
+          {/* Posts to a Lambda behind the same API as the franchising form,
+              which validates it, rate limits it and emails it through SES to
+              contactus@atlwingspot.com only (aws/contact-form/). The
+              honeypot name is deliberately bland so no autofill fills it. */}
           <InquiryForm
             fields={FIELDS}
             submitLabel="Send"
-            notice={{
-              title: 'Not connected yet',
-              message:
-                'The contact form does not have an inbox behind it yet, so this message was not sent anywhere.',
-            }}
+            submit={submitContact}
+            honeypot="contactReason2"
+            cooldownRemaining={cooldownRemaining}
+            onCooldownStart={startCooldown}
+            successTitle="Thanks, we got it."
+            successMessage="Someone from ATL Wing Spot will get back to you by email."
+            note={
+              <p className="mform__note">
+                We only use your details to answer you.
+              </p>
+            }
           />
         </div>
       </div>
