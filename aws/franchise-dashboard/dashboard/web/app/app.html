@@ -1,9 +1,9 @@
-<!-- The dashboard's markup, served only after sign-in (see signin.js). -->
+<!-- The Admin Portal's markup, served only after sign-in (see signin.js). -->
   <div id="app" hidden>
     <header class="bar">
       <div class="bar-brand">
         <img src="brand/logo.png" alt="ATL Wing Spot" width="560" height="246">
-        <span class="bar-title">Leads</span>
+        <span class="bar-title">Admin Portal</span>
       </div>
       <div class="bar-right">
         <span id="who" class="who"></span>
@@ -13,37 +13,37 @@
     </header>
 
     <main class="main">
+      <!-- Two kinds of submission, each with its own list, search and sort. -->
+      <div class="tabs" role="tablist" aria-label="Submissions">
+        <button id="tab-franchise" class="tab" type="button" role="tab" data-view="franchise"
+          aria-controls="panel" aria-selected="true"><span>Franchise</span><span class="tab-rest"> Submissions</span></button>
+        <button id="tab-contact" class="tab" type="button" role="tab" data-view="contact"
+          aria-controls="panel" aria-selected="false" tabindex="-1"><span>Contact</span><span class="tab-rest"> Submissions</span></button>
+      </div>
+
+      <div id="panel" role="tabpanel" aria-labelledby="tab-franchise">
       <div class="toolbar">
         <input id="search" class="search" type="search" placeholder="Search leads" aria-label="Search leads">
         <label class="sort-pick"><span>Sort</span>
-          <select id="sort" aria-label="Sort leads"></select>
+          <select id="sort" aria-label="Sort"></select>
         </label>
         <div class="tools">
           <button id="view-archived" class="btn btn-sm btn-outline" type="button" aria-pressed="false">Archived</button>
-          <button id="import" class="btn btn-sm btn-outline" type="button">Import</button>
+          <button id="import" class="btn btn-sm btn-outline" type="button" data-only="franchise">Import</button>
           <button id="export" class="btn btn-sm btn-outline" type="button">Export</button>
           <button id="refresh" class="btn btn-sm btn-outline" type="button">Refresh</button>
         </div>
       </div>
 
       <p id="archived-banner" class="banner" hidden>
-        Showing archived leads. <button id="back-to-inbox" class="linkish" type="button">Back to all leads</button>
+        <span id="archived-text">Showing archived leads.</span> <button id="back-to-inbox" class="linkish" type="button">Back to all leads</button>
       </p>
       <p id="count" class="count" role="status"></p>
 
       <div class="list-wrap">
-        <table class="list">
-          <thead>
-            <tr>
-              <th class="c-date"><button type="button" data-sort="createdAt">Received</button></th>
-              <th class="c-name"><button type="button" data-sort="name">Name</button></th>
-              <th class="c-state"><button type="button" data-sort="territory">State</button></th>
-              <th class="c-email"><button type="button" data-sort="email">Email</button></th>
-              <th class="c-phone"><button type="button" data-sort="phone">Phone</button></th>
-              <th class="c-msg"><button type="button" data-sort="message">Message</button></th>
-              <th class="c-reply"><span class="sr-only">Reply</span></th>
-            </tr>
-          </thead>
+        <table id="list" class="list" data-view="franchise">
+          <!-- Columns come from the open tab (see VIEWS in app.js). -->
+          <thead><tr id="head-row"></tr></thead>
           <tbody id="rows"></tbody>
         </table>
       </div>
@@ -53,12 +53,13 @@
         <button id="page-prev" class="btn btn-sm btn-outline" type="button"><span aria-hidden="true">←</span> Prev</button>
         <span id="page-info" class="page-info"></span>
         <button id="page-next" class="btn btn-sm btn-outline" type="button">Next <span aria-hidden="true">→</span></button>
-        <label class="per-page"><span>Per page</span> <select id="page-size" aria-label="Leads per page"></select></label>
+        <label class="per-page"><span>Per page</span> <select id="page-size" aria-label="Rows per page"></select></label>
       </nav>
+      </div>
     </main>
   </div>
 
-  <!-- One lead. Full screen on a phone. -->
+  <!-- One submission (either tab). Full screen on a phone. -->
   <dialog id="detail" class="sheet" aria-labelledby="d-name">
     <div class="sheet-head">
       <button class="icon back" type="button" data-close aria-label="Back to all leads">←</button>
@@ -74,13 +75,17 @@
         <a id="d-call-btn" class="btn btn-sm btn-cyan">Call <span class="ar" aria-hidden="true">→</span></a>
       </div>
 
-      <h3 class="kicker">Message</h3>
-      <p id="d-message" class="message"></p>
+      <div class="only" data-only="franchise">
+        <h3 class="kicker">Message</h3>
+        <p id="d-message" class="message"></p>
+      </div>
 
       <dl class="facts">
+        <div class="only" data-only="contact"><dt>Topic</dt><dd id="d-topic"></dd></div>
         <dt>Email</dt><dd id="d-email"></dd>
         <dt>Phone</dt><dd id="d-phone"></dd>
-        <dt>State</dt><dd id="d-territory"></dd>
+        <div class="only" data-only="franchise"><dt>State</dt><dd id="d-territory"></dd></div>
+        <div class="only" data-only="contact"><dt>Location</dt><dd id="d-location"></dd></div>
         <dt>From</dt><dd id="d-source"></dd>
       </dl>
 

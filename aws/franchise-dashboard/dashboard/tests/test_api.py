@@ -57,6 +57,26 @@ def ddb(monkeypatch):
                 },
             ],
         )
+        # Contact Us submissions, as in aws/contact-form/template.yaml.
+        client.create_table(
+            TableName=api.CONTACT_TABLE,
+            BillingMode="PAY_PER_REQUEST",
+            AttributeDefinitions=[
+                {"AttributeName": n, "AttributeType": "S"}
+                for n in ("submissionId", "createdAt", "entity")
+            ],
+            KeySchema=[{"AttributeName": "submissionId", "KeyType": "HASH"}],
+            GlobalSecondaryIndexes=[
+                {
+                    "IndexName": "by-created",
+                    "KeySchema": [
+                        {"AttributeName": "entity", "KeyType": "HASH"},
+                        {"AttributeName": "createdAt", "KeyType": "RANGE"},
+                    ],
+                    "Projection": {"ProjectionType": "ALL"},
+                },
+            ],
+        )
         client.create_table(
             TableName=api.AUDIT_TABLE,
             BillingMode="PAY_PER_REQUEST",
@@ -626,3 +646,171 @@ def test_app_files_also_need_the_cloudfront_secret(ddb, monkeypatch):
     monkeypatch.setattr(api, "ORIGIN_SECRET", "s3cret")
     assert app_file("app.js", cookie=t)["statusCode"] == 403
     assert app_file("app.js", cookie=t, headers={"x-origin-verify": "s3cret"})["statusCode"] == 200
+
+
+# =================================================== Contact Us submissions
+
+def contact_row(ddb, sid, created, **extra):
+    """A row exactly as the contact archive worker writes it."""
+    item = {
+        "submissionId": {"S": sid},
+        "createdAt": {"S": created},
+        "entity": {"S": "CONTACT"},
+        "schemaVersion": {"N": "1"},
+        "topic": {"S": "Catering"},
+        "name": {"S": "Sam Rivera"},
+        "email": {"S": "sam@example.com"},
+        "phone": {"S": "718-555-0101"},
+        "location": {"S": "Brooklyn, Brooklyn, NY"},
+    }
+    item.update({k: {"S": v} for k, v in extra.items()})
+    ddb.put_item(TableName=api.CONTACT_TABLE, Item=item)
+
+
+def ccall(method, body=None, sid=None, **kw):
+    route = "/api/contacts/{id}" if sid is not None else "/api/contacts"
+    return call(method, "", body, sid=sid, route=route, **kw)
+
+
+def test_contacts_list_newest_first_from_the_contact_table_only(ddb):
+    contact_row(ddb, "c1", "2026-12-01T10:00:00Z")
+    contact_row(ddb, "c2", "2026-12-03T10:00:00Z", topic="General")
+    contact_row(ddb, "c3", "2026-12-02T10:00:00Z")
+    form_row(ddb, "f1", "2026-12-04T10:00:00Z")
+    status, body, _ = ccall("GET")
+    assert status == 200
+    assert [i["submissionId"] for i in body["items"]] == ["c2", "c3", "c1"]
+    assert body["items"][0]["topic"] == "General"
+    assert body["items"][0]["location"] == "Brooklyn, Brooklyn, NY"
+    _, franchise, _ = call("GET", "/")
+    assert [i["submissionId"] for i in franchise["items"]] == ["f1"], "the two lists never mix"
+
+
+def test_contacts_get_never_reads_a_franchise_row(ddb):
+    form_row(ddb, "f1", "2026-12-04T10:00:00Z")
+    contact_row(ddb, "c1", "2026-12-01T10:00:00Z")
+    assert ccall("GET", sid="f1")[0] == 404
+    assert call("GET", "", sid="c1")[0] == 404
+    status, body, _ = ccall("GET", sid="c1")
+    assert status == 200 and body["submission"]["name"] == "Sam Rivera" and body["history"] == []
+
+
+def test_contacts_archive_view_and_pagination(ddb, monkeypatch):
+    monkeypatch.setattr(api, "PAGE_LIMIT", 2)
+    for n in range(5):
+        contact_row(ddb, f"c{n}", f"2026-12-0{n + 1}T10:00:00Z")
+    contact_row(ddb, "old", "2026-11-01T10:00:00Z", archivedAt="2026-12-05T00:00:00Z")
+    seen, cursor = [], None
+    for _ in range(10):
+        _, body, _ = ccall("GET", qs={"cursor": cursor} if cursor else None)
+        seen += [i["submissionId"] for i in body["items"]]
+        cursor = body["nextCursor"]
+        if not cursor:
+            break
+    assert seen == ["c4", "c3", "c2", "c1", "c0"]
+    archived, cursor = [], None
+    for _ in range(10):
+        qs = {"archived": "1", **({"cursor": cursor} if cursor else {})}
+        _, body, _ = ccall("GET", qs=qs)
+        archived += [i["submissionId"] for i in body["items"]]
+        cursor = body["nextCursor"]
+        if not cursor:
+            break
+    assert archived == ["old"]
+
+
+def test_contacts_have_no_status_filter(ddb):
+    assert ccall("GET", qs={"status": "new"})[0] == 400
+
+
+def test_contact_notes_archive_and_history(ddb):
+    contact_row(ddb, "c1", "2026-12-01T10:00:00Z")
+    status, body, _ = ccall("PATCH", {"notes": "Called back about the party.", "lastContactedAt": "2026-12-02"}, sid="c1")
+    assert status == 200
+    assert body["submission"]["notes"] == "Called back about the party."
+    assert body["submission"]["updatedBy"] == ADMIN
+    assert ccall("PATCH", {"archived": True}, sid="c1")[0] == 200
+    _, got, _ = ccall("GET", sid="c1")
+    assert "archivedAt" in got["submission"]
+    changes = [h["changes"] for h in got["history"]]
+    assert {"archived": {"from": False, "to": True}} in changes
+    assert any(c.get("notes", {}).get("to") == "Called back about the party." for c in changes)
+    assert all(h["submissionId"] == "c1" for h in got["history"])
+    # Stored apart from franchise history, under its own key.
+    raw = ddb.scan(TableName=api.AUDIT_TABLE)["Items"]
+    assert {i["submissionId"]["S"] for i in raw} == {"contact#c1"}
+    assert ccall("PATCH", {"archived": False}, sid="c1")[0] == 200
+    _, listed, _ = ccall("GET")
+    assert [i["submissionId"] for i in listed["items"]] == ["c1"]
+
+
+def test_contact_and_franchise_history_with_the_same_id_stay_apart(ddb):
+    form_row(ddb, "same", "2026-12-01T10:00:00Z")
+    contact_row(ddb, "same", "2026-12-01T10:00:00Z")
+    call("PATCH", "", {"notes": "franchise note"}, sid="same")
+    ccall("PATCH", {"notes": "contact note"}, sid="same")
+    _, f, _ = call("GET", "", sid="same")
+    _, c, _ = ccall("GET", sid="same")
+    assert [h["changes"]["notes"]["to"] for h in f["history"]] == ["franchise note"]
+    assert [h["changes"]["notes"]["to"] for h in c["history"]] == ["contact note"]
+    assert f["submission"]["notes"] == "franchise note" and c["submission"]["notes"] == "contact note"
+
+
+@pytest.mark.parametrize("field", ["topic", "name", "email", "phone", "location", "status", "createdAt",
+                                   "submissionId", "entity"])
+def test_contacts_cannot_change_what_the_visitor_sent(ddb, field):
+    contact_row(ddb, "c1", "2026-12-01T10:00:00Z")
+    assert ccall("PATCH", {field: "x"}, sid="c1")[0] == 400
+    _, got, _ = ccall("GET", sid="c1")
+    assert got["submission"]["name"] == "Sam Rivera"
+
+
+def test_contact_patch_never_creates_a_row(ddb):
+    assert ccall("PATCH", {"notes": "x"}, sid="nope")[0] == 404
+    assert "Item" not in ddb.get_item(TableName=api.CONTACT_TABLE, Key={"submissionId": {"S": "nope"}})
+
+
+def test_contacts_cannot_be_created_or_deleted(ddb):
+    assert ccall("POST", {"name": "x", "email": "x@example.com", "topic": "General"})[0] == 404
+    contact_row(ddb, "c1", "2026-12-01T10:00:00Z")
+    assert ccall("DELETE", sid="c1")[0] == 404
+    assert ccall("GET", sid="c1")[0] == 200
+
+
+def test_contacts_need_a_signed_in_user(ddb):
+    contact_row(ddb, "c1", "2026-12-01T10:00:00Z")
+    assert ccall("GET", user=None)[0] == 401
+    assert ccall("GET", sid="c1", user=None)[0] == 401
+    assert ccall("PATCH", {"notes": "x"}, sid="c1", user=None)[0] == 401
+
+
+def test_contacts_need_the_cloudfront_secret(ddb, monkeypatch):
+    monkeypatch.setattr(api, "ORIGIN_SECRET", "s3cret")
+    assert ccall("GET")[0] == 403
+    assert ccall("GET", headers={"x-origin-verify": "s3cret"})[0] == 200
+
+
+def test_a_signed_out_device_cannot_read_contacts(ddb):
+    contact_row(ddb, "c1", "2026-12-01T10:00:00Z")
+    ccall("GET", session="phone-1")
+    call("DELETE", "", route="/api/sessions/{id}", sid="phone-1", session="laptop-1")
+    status, body, _ = ccall("GET", session="phone-1")
+    assert status == 401 and body["error"] == "session_revoked" and "items" not in body
+    assert ccall("GET", sid="c1", session="phone-1")[0] == 401
+
+
+def test_contacts_not_set_up_yet_is_a_clear_503(ddb):
+    ddb.delete_table(TableName=api.CONTACT_TABLE)
+    status, body, _ = ccall("GET")
+    assert status == 503 and body["error"] == "not_set_up"
+    assert call("GET", "/")[0] == 200, "the franchise tab still works"
+
+
+def test_contact_logs_carry_no_visitor_details(ddb, caplog):
+    caplog.set_level("INFO")
+    contact_row(ddb, "c1", "2026-12-01T10:00:00Z")
+    ccall("GET")
+    ccall("GET", sid="c1")
+    ccall("PATCH", {"notes": "Sam wants wings for 40"}, sid="c1")
+    for secret in ("Sam", "sam@example.com", "718-555-0101", "Brooklyn", "wings"):
+        assert secret not in caplog.text

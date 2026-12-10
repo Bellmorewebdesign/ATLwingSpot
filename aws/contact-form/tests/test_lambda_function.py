@@ -1,7 +1,7 @@
 """
 Tests for the contact form handler.
 
-Run from aws/contact-form:  python3 -m pytest -q
+Run from aws/contact-form:  python3 -m pytest -q tests
 Needs boto3 (for botocore's exception types) and pytest. No AWS access and no
 network: DynamoDB and SES are replaced with the fakes in fakes.py (shared
 with the franchising form's tests). The DynamoDB fake evaluates the real
@@ -18,10 +18,10 @@ import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "src", "form"))
 sys.path.insert(0, HERE)
 
-from fakes import FakeDynamoDB, FakeSES  # noqa: E402
+from fakes import FakeDynamoDB, FakeSES, FakeSQS  # noqa: E402
 
 RECIPIENT = "contactus@atlwingspot.com"
 
@@ -35,7 +35,12 @@ ENV = {
     "GLOBAL_DAILY_LIMIT": "50",
     "PER_EMAIL_DAILY_LIMIT": "3",
     "AWS_REGION": "us-east-1",
+    # Off unless a test turns them on.
+    "CONTACT_TEST_RECIPIENT": "",
+    "SUBMISSIONS_QUEUE_URL": "",
 }
+TEST_BCC = "bellmorewebdesign@gmail.com"
+QUEUE = "https://sqs.us-east-1.amazonaws.com/123456789012/atl-contact-submissions"
 
 
 def _load(monkeypatch, **overrides):
@@ -50,6 +55,7 @@ def _load(monkeypatch, **overrides):
     assert hasattr(lambda_function, "CONTACT_RECIPIENT")
     lambda_function._ddb = FakeDynamoDB()
     lambda_function._ses = FakeSES()
+    lambda_function._sqs = FakeSQS()
     return lambda_function
 
 
@@ -92,7 +98,7 @@ def test_valid_submission_sends_one_email(mod):
     assert len(mod._ses.sent) == 1
 
 
-def test_email_goes_only_to_contactus_with_no_cc_or_bcc(mod):
+def test_without_a_test_recipient_email_goes_only_to_contactus(mod):
     mod.lambda_handler(event(GOOD), None)
     sent = mod._ses.sent[0]
     assert sent["Destination"] == {"ToAddresses": [RECIPIENT]}
@@ -151,6 +157,136 @@ def test_recipient_cannot_be_overridden_from_the_environment(monkeypatch):
               FRANCHISE_RECIPIENT="someone@example.net")
     m.lambda_handler(event(GOOD), None)
     assert m._ses.sent[0]["Destination"] == {"ToAddresses": [RECIPIENT]}
+
+
+# ------------------------------------------------------ optional test BCC
+
+def test_test_recipient_gets_a_bcc_and_contactus_stays_the_to(monkeypatch):
+    m = _load(monkeypatch, CONTACT_TEST_RECIPIENT=TEST_BCC)
+    assert m.lambda_handler(event(GOOD), None)["statusCode"] == 200
+    assert len(m._ses.sent) == 1, "one email, not two"
+    sent = m._ses.sent[0]
+    assert sent["Destination"] == {"ToAddresses": [RECIPIENT], "BccAddresses": [TEST_BCC]}
+    assert sent["ReplyToAddresses"] == ["dana@example.com"], "Reply-To is still the visitor"
+
+
+def test_test_recipient_is_trimmed(monkeypatch):
+    m = _load(monkeypatch, CONTACT_TEST_RECIPIENT="  " + TEST_BCC + "  ")
+    m.lambda_handler(event(GOOD), None)
+    assert m._ses.sent[0]["Destination"]["BccAddresses"] == [TEST_BCC]
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_empty_test_recipient_means_contactus_only(monkeypatch, value):
+    m = _load(monkeypatch, CONTACT_TEST_RECIPIENT=value)
+    m.lambda_handler(event(GOOD), None)
+    assert m._ses.sent[0]["Destination"] == {"ToAddresses": [RECIPIENT]}
+
+
+def test_absent_test_recipient_means_contactus_only(monkeypatch):
+    _load(monkeypatch)
+    monkeypatch.delenv("CONTACT_TEST_RECIPIENT", raising=False)
+    sys.modules.pop("lambda_function", None)
+    import lambda_function as m
+    importlib.reload(m)
+    m._ddb, m._ses, m._sqs = FakeDynamoDB(), FakeSES(), FakeSQS()
+    m.lambda_handler(event(GOOD), None)
+    assert m._ses.sent[0]["Destination"] == {"ToAddresses": [RECIPIENT]}
+
+
+@pytest.mark.parametrize("value", [
+    "not-an-email",
+    "a@example.com,b@example.com",
+    "a@example.com b@example.com",
+    "Someone <a@example.com>",
+    "a@example.com\nBcc: c@example.com",
+])
+def test_invalid_test_recipient_is_ignored_not_sent_to(monkeypatch, value):
+    m = _load(monkeypatch, CONTACT_TEST_RECIPIENT=value)
+    assert m.lambda_handler(event(GOOD), None)["statusCode"] == 200
+    assert m._ses.sent[0]["Destination"] == {"ToAddresses": [RECIPIENT]}
+
+
+def test_test_recipient_equal_to_contactus_is_not_duplicated(monkeypatch):
+    m = _load(monkeypatch, CONTACT_TEST_RECIPIENT="ContactUs@atlwingspot.com")
+    m.lambda_handler(event(GOOD), None)
+    assert m._ses.sent[0]["Destination"] == {"ToAddresses": [RECIPIENT]}
+
+
+def test_request_cannot_set_the_test_recipient(mod):
+    mod.lambda_handler(event(dict(GOOD, CONTACT_TEST_RECIPIENT="attacker@example.net",
+                                  bcc="attacker@example.net")), None)
+    assert mod._ses.sent[0]["Destination"] == {"ToAddresses": [RECIPIENT]}
+
+
+# --------------------------------------------------------------- archive copy
+
+def test_success_queues_one_archive_copy(monkeypatch):
+    m = _load(monkeypatch, SUBMISSIONS_QUEUE_URL=QUEUE)
+    assert m.lambda_handler(event(dict(GOOD, message="old page text")), None)["statusCode"] == 200
+    assert len(m._sqs.sent) == 1
+    sent = m._sqs.sent[0]
+    assert sent["QueueUrl"] == QUEUE
+    body = json.loads(sent["MessageBody"])
+    assert set(body) == {"topic", "name", "email", "phone", "location", "submissionId", "createdAt"}
+    assert body["topic"] == "Catering" and body["name"] == "Dana Okafor"
+    assert body["email"] == "dana@example.com" and body["location"] == "Brooklyn, Brooklyn, NY"
+    assert len(body["submissionId"]) == 36
+    assert body["createdAt"].endswith("Z") and "T" in body["createdAt"]
+
+
+def test_missing_optional_fields_are_queued_empty(monkeypatch):
+    m = _load(monkeypatch, SUBMISSIONS_QUEUE_URL=QUEUE)
+    m.lambda_handler(event(MINIMAL), None)
+    body = json.loads(m._sqs.sent[0]["MessageBody"])
+    assert body["phone"] == "" and body["location"] == ""
+
+
+def test_each_submission_gets_its_own_id(monkeypatch):
+    m = _load(monkeypatch, SUBMISSIONS_QUEUE_URL=QUEUE)
+    m.lambda_handler(event(GOOD, ip="203.0.113.1"), None)
+    m.lambda_handler(event(dict(GOOD, email="other@example.com"), ip="203.0.113.2"), None)
+    ids = {json.loads(x["MessageBody"])["submissionId"] for x in m._sqs.sent}
+    assert len(ids) == 2
+
+
+def test_no_queue_configured_means_no_archive_call(mod):
+    assert mod.lambda_handler(event(GOOD), None)["statusCode"] == 200
+    assert mod._sqs.sent == []
+
+
+@pytest.mark.parametrize("case", ["honeypot", "invalid", "rate_limited", "ses_failed"])
+def test_nothing_is_archived_unless_the_email_went(monkeypatch, case):
+    m = _load(monkeypatch, SUBMISSIONS_QUEUE_URL=QUEUE)
+    if case == "honeypot":
+        m.lambda_handler(event(dict(GOOD, contactReason2="bot")), None)
+    elif case == "invalid":
+        m.lambda_handler(event(dict(GOOD, email="nope")), None)
+    elif case == "rate_limited":
+        m.lambda_handler(event(GOOD), None)
+        m._sqs = FakeSQS()
+        assert m.lambda_handler(event(GOOD), None)["statusCode"] == 429
+    else:
+        m._ses = FakeSES(fail_with=ClientError({"Error": {"Code": "MessageRejected", "Message": "x"}}, "SendEmail"))
+        assert m.lambda_handler(event(GOOD), None)["statusCode"] == 502
+    assert m._sqs.sent == []
+
+
+@pytest.mark.parametrize("failure", [
+    ClientError({"Error": {"Code": "AccessDenied", "Message": "x"}}, "SendMessage"),
+    EndpointConnectionError(endpoint_url="https://sqs"),
+    RuntimeError("boom"),
+])
+def test_archive_failure_never_fails_the_visitor(monkeypatch, caplog, failure):
+    caplog.set_level("INFO")
+    m = _load(monkeypatch, SUBMISSIONS_QUEUE_URL=QUEUE)
+    m._sqs = FakeSQS(fail_with=failure)
+    resp = m.lambda_handler(event(GOOD), None)
+    assert resp["statusCode"] == 200 and body_of(resp) == {"ok": True}
+    assert len(m._ses.sent) == 1
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert "archive_enqueue_failed" in logged
+    assert "dana@example.com" not in logged and "Dana" not in logged
 
 
 @pytest.mark.parametrize("topic", ["General", "Catering", "Franchise", "A location"])

@@ -2,12 +2,22 @@
 ATL Wing Spot contact form: validation, rate limiting and SES delivery.
 
 Deployed as the Lambda `atl-contact-form` behind the HTTP API route
-POST /contact (the same API as the franchising form). See README.md in this
-directory for deployment.
+POST /contact (the same API as the franchising form). See aws/contact-form/README.md
+for deployment (stack template.yaml, deploy.sh).
 
-Every accepted submission is emailed to exactly one address,
-contactus@atlwingspot.com, fixed in this file. No CC, no BCC, and nothing in
-the request or the environment can change it.
+Every accepted submission is emailed To contactus@atlwingspot.com, fixed in
+this file: nothing in the request or the environment can change or remove it.
+
+One optional extra copy: if the environment variable CONTACT_TEST_RECIPIENT
+holds a valid email address, that address gets a BCC of the same email (for
+testing while contactus@ is being set up). Empty or absent means contactus@
+only. It is never read from the request, holds at most one address, and an
+invalid value is ignored (and logged), never sent to.
+
+After the email has gone out, a copy of the submission is put on an SQS queue
+(SUBMISSIONS_QUEUE_URL) and an archive worker stores it permanently in the
+DynamoDB table atl-contact-submissions, which the admin portal reads. That
+step can never fail or slow down the visitor's request; see _archive.
 
 The form has no Message field (removed at the client's request). Requests
 from older cached pages that still send "message" are accepted and the field
@@ -31,9 +41,11 @@ import logging
 import os
 import re
 import time
+import uuid
 from datetime import datetime, timezone
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 LOG = logging.getLogger()
@@ -63,6 +75,13 @@ AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
 
 # The one and only destination. Fixed in code on purpose.
 CONTACT_RECIPIENT = "contactus@atlwingspot.com"
+
+# Optional BCC for testing. See the module docstring and _test_recipient.
+CONTACT_TEST_RECIPIENT = os.environ.get("CONTACT_TEST_RECIPIENT", "").strip()
+
+# Queue that feeds the contact submissions archive (template.yaml in this
+# directory). Unset means the archive step is skipped entirely.
+SUBMISSIONS_QUEUE_URL = os.environ.get("SUBMISSIONS_QUEUE_URL", "").strip()
 
 RATE_LIMIT_TABLE = os.environ.get("RATE_LIMIT_TABLE", "atl-contact-form-ratelimit").strip()
 # HMAC key for the IP and email identifiers. Required: see _ip_hash.
@@ -103,6 +122,7 @@ EMAIL_RE = re.compile(r"^[^\s@<>,;:\\\"]{1,64}@[A-Za-z0-9.-]{1,252}\.[A-Za-z]{2,
 
 _ddb = None
 _ses = None
+_sqs = None
 
 
 def _dynamodb():
@@ -117,6 +137,19 @@ def _sesclient():
     if _ses is None:
         _ses = boto3.client("ses", region_name=AWS_REGION)
     return _ses
+
+
+def _sqsclient():
+    global _sqs
+    if _sqs is None:
+        # Short timeouts and a single attempt: by the time this runs the email
+        # has already gone, and a slow queue must not hold up the response.
+        _sqs = boto3.client(
+            "sqs",
+            region_name=AWS_REGION,
+            config=Config(connect_timeout=2, read_timeout=3, retries={"max_attempts": 1}),
+        )
+    return _sqs
 
 
 # --------------------------------------------------------------------------
@@ -463,11 +496,29 @@ def _body_text(c):
     )
 
 
+def _test_recipient():
+    """The optional BCC address, or None. One plain address or nothing."""
+    addr = CONTACT_TEST_RECIPIENT
+    if not addr:
+        return None
+    if not EMAIL_RE.match(addr):
+        # Includes lists ("a@x.com,b@y.com"): the comma fails the pattern.
+        LOG.warning(json.dumps({"event": "test_recipient_ignored", "reason": "invalid"}))
+        return None
+    if addr.lower() == CONTACT_RECIPIENT:
+        return None
+    return addr
+
+
 def _send_email(cleaned):
     source = f"{SES_FROM_NAME} <{SES_FROM}>" if SES_FROM_NAME else SES_FROM
+    destination = {"ToAddresses": [CONTACT_RECIPIENT]}
+    bcc = _test_recipient()
+    if bcc:
+        destination["BccAddresses"] = [bcc]
     return _sesclient().send_email(
         Source=source,
-        Destination={"ToAddresses": [CONTACT_RECIPIENT]},
+        Destination=destination,
         # Already through EMAIL_RE, which rejects whitespace, so it cannot
         # carry a second header.
         ReplyToAddresses=[cleaned["email"]],
@@ -476,6 +527,30 @@ def _send_email(cleaned):
             "Body": {"Text": {"Data": _body_text(cleaned), "Charset": "UTF-8"}},
         },
     )
+
+
+# --------------------------------------------------------------------------
+# Archive copy
+# --------------------------------------------------------------------------
+
+def _archive(cleaned):
+    """
+    Queue a copy of a submission that has already been emailed, for the admin
+    portal's database. Never raises and never changes the response: the email
+    is what the visitor was promised, and it has been sent.
+
+    A failure is logged as "archive_enqueue_failed" (no personal data), which
+    the stack turns into an alarm.
+    """
+    if not SUBMISSIONS_QUEUE_URL:
+        return
+    try:
+        body = {name: cleaned.get(name, "") for name in FIELDS}
+        body["submissionId"] = str(uuid.uuid4())
+        body["createdAt"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        _sqsclient().send_message(QueueUrl=SUBMISSIONS_QUEUE_URL, MessageBody=json.dumps(body))
+    except Exception as exc:  # noqa: BLE001 - nothing here may reach the caller
+        LOG.error(json.dumps({"event": "archive_enqueue_failed", "error": type(exc).__name__}))
 
 
 # --------------------------------------------------------------------------
@@ -558,6 +633,10 @@ def lambda_handler(event, context):
         # Quota is NOT returned; see the module docstring.
         LOG.error(json.dumps({"event": "ses_failed", "ip": ip_hash[:12], "error": type(exc).__name__}))
         return _error(502, "send_failed", "We could not send that just now. Please try again in a few minutes.")
+
+    # Only after a successful send, so the archive never holds anything the
+    # inbox does not. It cannot fail this request.
+    _archive(cleaned)
 
     # Nothing about the person is logged.
     LOG.info(json.dumps({"event": "sent", "ip": ip_hash[:12], "had_source_ip": ip is not None}))

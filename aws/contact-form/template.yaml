@@ -1,0 +1,365 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  ATL Wing Spot Contact Us form (stack atl-contact-form): the form Lambda and
+  its POST /contact route on the existing form API, its own rate-limit table,
+  and a permanent archive of every submission (queue, worker, table, alarms,
+  daily backups) for the admin portal's Contact Submissions tab. Kept
+  separate from the franchise form and its archive. See README.md.
+
+Parameters:
+  SesFrom:
+    Type: String
+    Description: >
+      The verified SES sender, the same one atl-franchise-form uses (its SES_FROM
+      environment variable).
+  SesFromName:
+    Type: String
+    Default: ATL Wing Spot
+  RateLimitSecret:
+    Type: String
+    NoEcho: true
+    MinLength: 32
+    Description: >
+      Random HMAC key for the rate-limit identifiers. Generate it at deploy
+      time (see README.md); never commit it.
+  ContactTestRecipient:
+    Type: String
+    Default: none
+    Description: >
+      Optional extra BCC for every contact email, for testing (one address).
+      "none" (or empty) means contactus@atlwingspot.com only.
+  HttpApiId:
+    Type: String
+    Default: jva4k2azf7
+    Description: The EXISTING HTTP API that already serves POST /franchise. Only a route is added.
+  AlertTopicName:
+    Type: String
+    Default: atl-franchise-submissions-alerts
+    Description: The EXISTING SNS topic from the franchise archive stack. Alarms reuse it.
+  BackupVaultName:
+    Type: String
+    Default: atl-franchise-vault
+    Description: The EXISTING backup vault from the franchise archive stack. Only a new plan is added.
+  SubmissionsTableName:
+    Type: String
+    Default: atl-contact-submissions
+
+Conditions:
+  HasTestRecipient: !And
+    - !Not [!Equals [!Ref ContactTestRecipient, '']]
+    - !Not [!Equals [!Ref ContactTestRecipient, none]]
+
+Resources:
+
+  # ============================================================ the form
+
+  # Short-lived counters only (they expire). Not where submissions are kept.
+  RateLimitTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: atl-contact-form-ratelimit
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+
+  FormFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: atl-contact-form
+      Description: Contact Us form. Emails contactus@atlwingspot.com and queues an archive copy.
+      CodeUri: src/form/
+      Handler: lambda_function.lambda_handler
+      Runtime: python3.12
+      Architectures: [arm64]
+      MemorySize: 128
+      Timeout: 15
+      Environment:
+        Variables:
+          SES_FROM: !Ref SesFrom
+          SES_FROM_NAME: !Ref SesFromName
+          RATE_LIMIT_TABLE: !Ref RateLimitTable
+          RATE_LIMIT_SECRET: !Ref RateLimitSecret
+          CONTACT_TEST_RECIPIENT: !If [HasTestRecipient, !Ref ContactTestRecipient, !Ref AWS::NoValue]
+          SUBMISSIONS_QUEUE_URL: !Ref SubmissionsQueue
+      Policies:
+        - Statement:
+            - Sid: RateLimits
+              Effect: Allow
+              Action: [dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:ConditionCheckItem]
+              Resource: !GetAtt RateLimitTable.Arn
+            # Same SES permission as atl-franchise-form. The sender, recipient
+            # and BCC are fixed by the code and the stack, never the request.
+            - Sid: SendEmail
+              Effect: Allow
+              Action: ses:SendEmail
+              Resource: '*'
+            # The form can only add to the queue. It has no access at all to
+            # the submissions table, so it can never read or change records.
+            - Sid: EnqueueSubmission
+              Effect: Allow
+              Action: sqs:SendMessage
+              Resource: !GetAtt SubmissionsQueue.Arn
+
+  FormLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${FormFunction}
+      RetentionInDays: 90
+
+  # ---- POST /contact on the EXISTING API (nothing else on it changes)
+  ContactIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt FormFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 15000
+
+  ContactRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApiId
+      RouteKey: POST /contact
+      Target: !Sub integrations/${ContactIntegration}
+
+  ContactInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref FormFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApiId}/*/*/contact
+
+  # ============================================================ the archive
+
+  # Permanent: no TTL; kept if the stack is deleted or the table replaced.
+  SubmissionsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Ref SubmissionsTableName
+      BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - { AttributeName: submissionId, AttributeType: S }
+        - { AttributeName: createdAt,    AttributeType: S }
+        - { AttributeName: entity,       AttributeType: S }
+      KeySchema:
+        - { AttributeName: submissionId, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        # Everything, newest first. entity is the constant "CONTACT".
+        - IndexName: by-created
+          KeySchema:
+            - { AttributeName: entity,    KeyType: HASH }
+            - { AttributeName: createdAt, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+
+  SubmissionsDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: atl-contact-submissions-dlq
+      MessageRetentionPeriod: 1209600   # 14 days, the maximum
+      SqsManagedSseEnabled: true
+
+  SubmissionsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: atl-contact-submissions
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 345600    # 4 days
+      VisibilityTimeout: 120
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt SubmissionsDLQ.Arn
+        maxReceiveCount: 5
+
+  WorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: atl-contact-archive
+      Description: Writes each queued Contact Us submission to DynamoDB.
+      CodeUri: src/worker/
+      Handler: worker.handler
+      Runtime: python3.12
+      Architectures: [arm64]
+      MemorySize: 128
+      Timeout: 15
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref SubmissionsTable
+      Policies:
+        - Statement:
+            - Sid: WriteSubmissions
+              Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt SubmissionsTable.Arn
+      Events:
+        FromQueue:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt SubmissionsQueue.Arn
+            BatchSize: 10
+            FunctionResponseTypes: [ReportBatchItemFailures]
+
+  WorkerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${WorkerFunction}
+      RetentionInDays: 90
+
+  # ============================================================ alarms
+  # All go to the franchise archive's EXISTING alert topic, so the person
+  # already subscribed gets them with no new confirmation email.
+
+  DlqNotEmptyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: atl-contact-submissions-dlq-not-empty
+      AlarmDescription: A contact submission failed to archive after retries. Redrive it from the DLQ.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - { Name: QueueName, Value: !GetAtt SubmissionsDLQ.QueueName }
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Sub 'arn:aws:sns:${AWS::Region}:${AWS::AccountId}:${AlertTopicName}']
+
+  QueueBackedUpAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: atl-contact-submissions-queue-backed-up
+      AlarmDescription: A contact submission has waited over 15 minutes to be archived.
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - { Name: QueueName, Value: !GetAtt SubmissionsQueue.QueueName }
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 900
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Sub 'arn:aws:sns:${AWS::Region}:${AWS::AccountId}:${AlertTopicName}']
+
+  WorkerErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: atl-contact-archive-worker-errors
+      AlarmDescription: The contact archive worker crashed (not a per-message failure).
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - { Name: FunctionName, Value: !Ref WorkerFunction }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Sub 'arn:aws:sns:${AWS::Region}:${AWS::AccountId}:${AlertTopicName}']
+
+  FormErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: atl-contact-form-errors
+      AlarmDescription: The contact form Lambda crashed.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - { Name: FunctionName, Value: !Ref FormFunction }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Sub 'arn:aws:sns:${AWS::Region}:${AWS::AccountId}:${AlertTopicName}']
+
+  # The email went out but the copy never reached the queue.
+  EnqueueFailedFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref FormLogGroup
+      FilterPattern: '"archive_enqueue_failed"'
+      MetricTransformations:
+        - MetricNamespace: ATLContact
+          MetricName: ArchiveEnqueueFailed
+          MetricValue: '1'
+          DefaultValue: 0
+
+  EnqueueFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: atl-contact-archive-enqueue-failed
+      AlarmDescription: >
+        A contact email was sent to contactus@ but its copy never reached the
+        archive queue. The email itself is in the inbox.
+      Namespace: ATLContact
+      MetricName: ArchiveEnqueueFailed
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Sub 'arn:aws:sns:${AWS::Region}:${AWS::AccountId}:${AlertTopicName}']
+
+  # ============================================================ backups
+  # PITR (35 days) is on the table. This adds daily backups kept 90 days in
+  # the EXISTING franchise vault, under a plan of its own.
+  BackupPlan:
+    Type: AWS::Backup::BackupPlan
+    Properties:
+      BackupPlan:
+        BackupPlanName: atl-contact-daily
+        BackupPlanRule:
+          - RuleName: daily
+            TargetBackupVault: !Ref BackupVaultName
+            ScheduleExpression: cron(30 7 * * ? *)
+            Lifecycle: { DeleteAfterDays: 90 }
+
+  BackupRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: backup.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForBackup
+
+  BackupSelection:
+    Type: AWS::Backup::BackupSelection
+    Properties:
+      BackupPlanId: !Ref BackupPlan
+      BackupSelection:
+        SelectionName: contact-submissions-table
+        IamRoleArn: !GetAtt BackupRole.Arn
+        Resources: [!GetAtt SubmissionsTable.Arn]
+
+Outputs:
+  ContactEndpoint:
+    Description: The URL the website posts to (already set in app/src/data/site.js).
+    Value: !Sub https://${HttpApiId}.execute-api.${AWS::Region}.amazonaws.com/contact
+  SubmissionsTableName:
+    Description: Pass to the admin portal stack as ContactTableName (deploy.sh does by default).
+    Value: !Ref SubmissionsTable
+  SubmissionsQueueUrl:
+    Value: !Ref SubmissionsQueue
+  DeadLetterQueueUrl:
+    Value: !Ref SubmissionsDLQ

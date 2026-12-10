@@ -4,6 +4,8 @@
 // Serves web/ with the same Content-Security-Policy CloudFront sends, fakes
 // Cognito's API and the dashboard API with page.route, and drives the real
 // page: branded sign-in (wrong password, MFA, MFA setup, new password),
+// two tabs (Franchise Submissions, Contact Submissions) with their own
+// endpoints, columns, search, sort, details, archive and export,
 // sorting like a file browser, previews, the full message, notes, archive,
 // CSV import and export, token refresh, sign-out, pages for long lists, the
 // account panel (devices, signing devices out, changing the password), a
@@ -90,6 +92,18 @@ function seed() {
   ];
 }
 
+// Contact Us submissions, as the contact archive worker writes them.
+function contactSeed() {
+  return [
+    { submissionId: 'k1', createdAt: '2026-12-08T14:05:00Z', entity: 'CONTACT', topic: 'Catering', name: 'Sam Rivera',
+      email: 'sam@example.com', phone: '718-555-0101', location: 'Brooklyn, Brooklyn, NY' },
+    { submissionId: 'k2', createdAt: '2026-12-09T09:30:00Z', entity: 'CONTACT', topic: 'General', name: 'Ava Chen',
+      email: 'ava@example.com', location: 'Nutley, Nutley, NJ' },
+    { submissionId: 'k3', createdAt: '2026-12-01T18:45:00Z', entity: 'CONTACT', topic: 'A location', name: '<b>Max</b> Ortiz',
+      email: 'max@example.com', phone: '201-555-0188' },
+  ];
+}
+
 async function main() {
   const server = await serve();
   // localhost: a secure context, so the Secure pass cookie works as on HTTPS.
@@ -98,6 +112,8 @@ async function main() {
   const problems = [];
   const calls = [];
   let db = seed();
+  let contacts = contactSeed();
+  let contactsReady = true;         // false: the contact stack is not deployed yet (503)
   const history = {};
   // Fake sign-in log, as the API keeps it: id -> row.
   const devices = {};
@@ -117,8 +133,9 @@ async function main() {
     page.on('console', (m) => {
       // The import test sends a deliberate duplicate (409) and the sign-in tests
       // deliberately fail (400); Chrome logs every non-2xx fetch as an error.
-      // (and 401/403 where a test makes the API or the firewall refuse on purpose).
-      if (m.type() === 'error' && !/status of (409|400|401|403)/.test(m.text())) problems.push('console: ' + m.text());
+      // (and 401/403 where a test makes the API or the firewall refuse on purpose,
+      // 503 where the contact stack is not deployed yet).
+      if (m.type() === 'error' && !/status of (409|400|401|403|503)/.test(m.text())) problems.push('console: ' + m.text());
     });
     page.on('dialog', (d) => { problems.push('unexpected browser dialog: ' + d.message()); d.dismiss(); });
 
@@ -237,6 +254,30 @@ async function main() {
           return json(200, { revoked: others.length });
         }
       }
+      const cm = u.pathname.match(/^\/api\/contacts(?:\/([^/]+))?$/);
+      if (cm) {
+        if (!contactsReady) return json(503, { error: 'not_set_up', message: 'Contact submissions are not set up yet.' });
+        const cid = cm[1] && decodeURIComponent(cm[1]);
+        if (req.method() === 'GET' && !cid) {
+          const archived = u.searchParams.get('archived') === '1';
+          return json(200, { items: contacts.filter((s) => !!s.archivedAt === archived), nextCursor: null });
+        }
+        const c = cid && contacts.find((x) => x.submissionId === cid);
+        if (!c) return json(404, { message: 'No such submission.' });
+        const hk = 'contact#' + cid;
+        if (req.method() === 'GET') return json(200, { submission: c, history: history[hk] || [] });
+        if (req.method() === 'PATCH') {
+          const body = JSON.parse(req.postData());
+          assert.deepEqual(Object.keys(body).filter((k) => !['notes', 'archived', 'lastContactedAt'].includes(k)), [],
+            'the contact tab only sends notes and the archive flag');
+          const changes = {};
+          if ('notes' in body) { changes.notes = { from: c.notes, to: body.notes }; if (body.notes) c.notes = body.notes; else delete c.notes; }
+          if ('archived' in body) { changes.archived = { from: !!c.archivedAt, to: body.archived }; if (body.archived) c.archivedAt = '2026-12-10T00:00:00Z'; else delete c.archivedAt; }
+          (history[hk] = history[hk] || []).unshift({ at: '2026-12-10T01:00:00Z#abcd', actor: 'ATLWingSpotAdmin', action: 'update', changes });
+          return json(200, { submission: c });
+        }
+        return json(404, { message: 'no route' });
+      }
       const m = u.pathname.match(/^\/api\/submissions(?:\/([^/]+))?$/);
       const id = m && m[1] && decodeURIComponent(m[1]);
       if (req.method() === 'GET' && !id) {
@@ -300,7 +341,7 @@ async function main() {
     // Before sign-in, only the sign-in files exist and none of them says what
     // the dashboard is or does. The dashboard's files are not public.
     const publicFiles = ['/', '/signin.js', '/styles.css', '/config.js', '/robots.txt'];
-    const featureWords = /\breply\b|\bimport(ed|ing)?\b|\bexport\b|\barchived?\b|\bcsv\b|franchise|\bleads?\b|\bnotes\b|\bdevices\b|sign-in from|change password|per page/i;
+    const featureWords = /\breply\b|\bimport(ed|ing)?\b|\bexport\b|\barchived?\b|\bcsv\b|franchise|\bleads?\b|\bnotes\b|\bdevices\b|sign-in from|change password|per page|admin portal|submissions|\/api\/contacts/i;
     for (const f of publicFiles) {
       const text = await (await page.request.get(base + f)).text();
       const hit = text.match(featureWords);
@@ -341,7 +382,16 @@ async function main() {
     assert.equal(await page.textContent('#who'), 'ATLWingSpotAdmin');
     await page.waitForSelector('#rows tr');
     assert.equal(await page.textContent('#count'), '4 leads');
-    assert.equal(await page.title(), 'Leads');
+    assert.equal(await page.title(), 'Admin Portal');
+    assert.equal(await page.textContent('.bar-title'), 'Admin Portal');
+    // Two tabs, franchise open first; the contact list is not fetched until asked for.
+    assert.equal(await page.getAttribute('#tab-franchise', 'aria-selected'), 'true');
+    assert.equal(await page.getAttribute('#tab-contact', 'aria-selected'), 'false');
+    assert.match(await page.textContent('#tab-franchise'), /^Franchise Submissions$/);
+    assert.match(await page.textContent('#tab-contact'), /^Contact Submissions$/);
+    assert.ok(!calls.some((c) => c.api && c.api.startsWith('GET /api/contacts')), 'contacts load only when opened');
+    assert.deepEqual(await page.$$eval('#head-row th', (ths) => ths.map((t) => t.textContent)),
+      ['Received', 'Name', 'State', 'Email', 'Phone', 'Message', 'Reply']);
     const loaded = calls.filter((c) => c.appFile).map((c) => c.appFile + (c.pass ? '' : ' (no pass)'));
     for (const f of ['app.html', 'app.css', 'lib.js', 'app.js']) assert.ok(loaded.includes(f), f + ' loaded with the pass');
     const cookies = await page.context().cookies();
@@ -478,6 +528,136 @@ async function main() {
     const last = calls.filter((c) => c.api).pop();
     assert.equal(last.token, 'access-2');
     assert.equal(devices[last.sid].status, 'active', 'a refresh is the same sign-in, not a new device');
+
+    // ============================================== Contact Submissions tab
+    await page.fill('#search', 'georgia');                       // franchise search, kept per tab
+    const franchiseCount = await page.textContent('#count');
+    await page.click('#tab-contact');
+    await page.waitForSelector('#rows tr:has-text("Sam Rivera")');
+    assert.equal(await page.getAttribute('#tab-contact', 'aria-selected'), 'true');
+    assert.equal(await page.getAttribute('#panel', 'aria-labelledby'), 'tab-contact');
+    assert.equal(await page.inputValue('#search'), '', 'each tab has its own search');
+    assert.equal(await page.getAttribute('#search', 'placeholder'), 'Search contact submissions');
+    assert.equal(await page.textContent('#count'), '3 submissions');
+    assert.ok(calls.some((c) => c.api === 'GET /api/contacts'), 'its own endpoint');
+    assert.deepEqual(await page.$$eval('#head-row th', (ths) => ths.map((t) => t.textContent)),
+      ['Received', 'Name', 'Topic', 'Location', 'Email', 'Phone', 'Reply']);
+    assert.equal(await page.locator('#rows td.c-msg, #rows td.c-state').count(), 0, 'no franchise columns');
+    assert.deepEqual(await names(page), ['Ava Chen', 'Sam Rivera', '<b>Max</b> Ortiz'], 'newest first');
+    assert.equal(await page.locator('#rows b').count(), 0, 'visitor text is text, never HTML');
+    const sam = page.locator('#rows tr:has-text("Sam Rivera")');
+    assert.equal(await sam.locator('td.c-topic').textContent(), 'Catering');
+    assert.equal(await sam.locator('td.c-loc').textContent(), 'Brooklyn, Brooklyn, NY');
+    assert.equal(await sam.locator('td.c-email').textContent(), 'sam@example.com');
+    assert.equal(await sam.locator('td.c-phone').textContent(), '718-555-0101');
+    assert.match(await sam.locator('td.c-date .d-long').getAttribute('title'), /Dec 8, 2026/);
+    assert.equal(await page.textContent('#rows tr:has-text("Max") td.c-loc'), '—');
+    assert.equal(await page.isVisible('#import'), false, 'import is for franchise leads only');
+    assert.equal(await page.isVisible('#export'), true);
+    await page.waitForTimeout(400);
+    await shot(page, 'contact-list');
+
+    // Sort by any column, from the header or the menu.
+    assert.deepEqual(await page.$$eval('#sort option', (o) => o.map((x) => x.textContent)).then((l) => l.slice(0, 8)),
+      ['Newest first', 'Oldest first', 'Name A–Z', 'Name Z–A', 'Topic A–Z', 'Topic Z–A', 'Location A–Z', 'Location Z–A']);
+    await page.click('th.c-topic button');
+    assert.deepEqual(await names(page), ['<b>Max</b> Ortiz', 'Sam Rivera', 'Ava Chen']);   // A location, Catering, General
+    assert.equal(await page.getAttribute('th.c-topic', 'aria-sort'), 'ascending');
+    await page.click('th.c-loc button');
+    assert.deepEqual(await names(page), ['Sam Rivera', 'Ava Chen', '<b>Max</b> Ortiz'], 'blank location last');
+    await page.selectOption('#sort', 'name:asc');
+    assert.deepEqual(await names(page), ['<b>Max</b> Ortiz', 'Ava Chen', 'Sam Rivera']);
+    await page.selectOption('#sort', 'createdAt:desc');
+
+    // Search covers name, email, phone, topic, location.
+    for (const [q, who] of [['catering', 'Sam Rivera'], ['nutley', 'Ava Chen'], ['201-555', '<b>Max</b> Ortiz'], ['ava@', 'Ava Chen']]) {
+      await page.fill('#search', q);
+      assert.deepEqual(await names(page), [who], 'search ' + q);
+    }
+    assert.equal(await page.textContent('#count'), '1 of 3 submissions match');
+    await page.fill('#search', 'zzz');
+    assert.equal(await page.textContent('#empty'), 'No submissions match “zzz”.');
+    await page.fill('#search', '');
+
+    // Reply from the list: Gmail, addressed, with the contact subject.
+    const [gmail3] = await Promise.all([page.context().waitForEvent('page'),
+      page.click('#rows tr:has-text("Sam Rivera") .reply')]);
+    await gmail3.waitForLoadState();
+    const g3 = new URL(gmail3.url());
+    assert.equal(g3.searchParams.get('to'), 'sam@example.com');
+    assert.equal(g3.searchParams.get('su'), 'Re: Your message to ATL Wing Spot');
+    assert.match(g3.searchParams.get('body'), /^Hi Sam,/);
+    await gmail3.close();
+
+    // Details: topic, location, contact info; no message section.
+    await page.click('#rows tr:has-text("Sam Rivera")');
+    await page.waitForSelector('#detail[open]');
+    assert.ok(calls.some((c) => c.api === 'GET /api/contacts/k1'));
+    assert.equal(await page.textContent('#d-name'), 'Sam Rivera');
+    assert.match(await page.textContent('#d-received'), /^Received Dec 8, 2026/);
+    assert.equal(await page.textContent('#d-topic'), 'Catering');
+    assert.equal(await page.textContent('#d-location'), 'Brooklyn, Brooklyn, NY');
+    assert.equal(await page.getAttribute('#d-email a', 'href'), 'mailto:sam@example.com');
+    assert.equal(await page.textContent('#d-phone'), '718-555-0101');
+    assert.equal(await page.textContent('#d-source'), 'Contact Us form');
+    assert.equal(await page.getAttribute('#d-call-btn', 'href'), 'tel:7185550101');
+    assert.equal(await page.isVisible('#d-message'), false, 'contact submissions have no message');
+    assert.equal(await page.isVisible('#d-territory'), false);
+    assert.equal(await page.isVisible('#d-topic'), true);
+    await page.fill('#d-notes', 'Quoted a 50-wing tray.');
+    await page.click('#d-form button[type=submit]');
+    await page.waitForSelector('#d-history li:has-text("Notes updated")', { state: 'attached' });
+    const cpatch = calls.filter((c) => c.api && c.api.startsWith('PATCH')).pop();
+    assert.equal(cpatch.api, 'PATCH /api/contacts/k1');
+    assert.deepEqual(cpatch.body, { notes: 'Quoted a 50-wing tray.' });
+    await page.waitForTimeout(350);
+    await shot(page, 'contact-detail');
+    await page.click('#d-archive');
+    await page.waitForSelector('#d-archive:has-text("Move back to submissions")');
+    await page.click('#detail .close');
+    assert.deepEqual(await names(page), ['Ava Chen', '<b>Max</b> Ortiz']);
+    await page.click('#view-archived');
+    await page.waitForSelector('#rows tr:has-text("Sam Rivera")');
+    assert.equal(await page.textContent('#archived-text'), 'Showing archived submissions.');
+    assert.equal(await page.textContent('#count'), '1 archived submission');
+    await page.click('#rows tr:has-text("Sam Rivera")');
+    await page.click('#d-archive');
+    await page.waitForSelector('#d-archive:has-text("Archive")');
+    assert.ok(await page.locator('#d-history li:has-text("Moved back to submissions")').count() === 1);
+    await page.click('#detail .close');
+    await page.click('#back-to-inbox');
+    assert.equal(await page.textContent('#count'), '3 submissions');
+
+    // Export: contact columns, its own file name.
+    const [cdl] = await Promise.all([page.waitForEvent('download'), page.click('#export')]);
+    assert.match(cdl.suggestedFilename(), /^atl-contact-submissions-\d{4}-\d{2}-\d{2}\.csv$/);
+    const cexp = fs.readFileSync(await cdl.path(), 'utf8').split('\r\n');
+    assert.equal(cexp[0], '﻿Received,Name,Email,Phone,Topic,Location,Notes,ID');
+    assert.ok(cexp.some((l) => l.startsWith('2026-12-08T14:05:00Z,Sam Rivera,sam@example.com,718-555-0101,Catering,"Brooklyn, Brooklyn, NY",Quoted a 50-wing tray.,k1')));
+    assert.equal(cexp.filter(Boolean).length, 4);
+
+    // The open tab survives a reload; then back to franchise, its search intact.
+    await page.reload();
+    await page.waitForSelector('#rows tr:has-text("Sam Rivera")');
+    assert.equal(await page.getAttribute('#tab-contact', 'aria-selected'), 'true');
+    await page.click('#tab-franchise');
+    await page.waitForSelector('#rows tr td.c-state');
+    assert.equal(await page.isVisible('#import'), true);
+    await page.fill('#search', 'georgia');
+    assert.equal(await page.textContent('#count'), franchiseCount);
+    await page.click('#tab-contact');
+    assert.equal(await page.inputValue('#search'), '');
+    await page.click('#tab-franchise');
+    assert.equal(await page.inputValue('#search'), 'georgia', 'switching tabs keeps each search');
+    await page.fill('#search', '');
+    // Arrow keys move between tabs.
+    await page.focus('#tab-franchise');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await page.getAttribute('#tab-contact', 'aria-selected'), 'true');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'tab-contact');
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await page.getAttribute('#tab-franchise', 'aria-selected'), 'true');
+    await page.waitForSelector('#rows tr td.c-state');
 
     // Sign out: revoked with Cognito, marked in the sign-in log, forgotten here.
     await page.click('#signout');
@@ -683,6 +863,25 @@ async function main() {
     await ctx.close();
   }
 
+  // ================================================================ contact stack not deployed yet
+  {
+    db = seed();
+    contactsReady = false;
+    const { ctx, page } = await newPage();
+    await page.goto(base + '/');
+    await page.waitForSelector('#signin:not([hidden])');
+    await signIn(page, 'ATLWingSpotAdmin', PASSWORD);
+    await page.waitForSelector('#rows tr');
+    await page.click('#tab-contact');
+    await page.waitForSelector('#empty:has-text("Contact submissions are not set up yet.")');
+    assert.equal(await page.locator('#rows tr').count(), 0);
+    await page.click('#tab-franchise');
+    await page.waitForSelector('#rows tr');
+    assert.equal(await page.textContent('#count'), '4 leads', 'the franchise tab is unaffected');
+    contactsReady = true;
+    await ctx.close();
+  }
+
   // ================================================================ phone
   {
     db = seed();
@@ -748,8 +947,43 @@ async function main() {
     await shot(page, 'account-phone');
     await page.click('#account .back');
 
-    // The narrowest phones in common use.
+    // Contact tab on a phone: cards with topic, location and phone.
+    contacts = contactSeed();
+    const tabBox = await page.locator('.tabs').boundingBox();
+    assert.ok(tabBox.width >= 340, 'tabs span the width on a phone');
+    await page.click('#tab-contact');
+    await page.waitForSelector('#rows tr:has-text("Sam Rivera")');
+    assert.equal(await page.isVisible('.list thead'), false, 'cards, not a table');
+    assert.equal(await page.textContent('#rows tr:has-text("Sam Rivera") td.c-meta'), 'Catering · Brooklyn, Brooklyn, NY · 718-555-0101');
+    assert.equal(await page.isVisible('#rows tr:has-text("Sam Rivera") td.c-topic'), false);
+    assert.equal(await page.textContent('#rows tr:has-text("Sam Rivera") td.c-date .d-short'), 'Dec 8');
+    const dateBox = await page.locator('#rows tr:has-text("Sam Rivera") td.c-date').boundingBox();
+    assert.ok(dateBox.width >= 35, 'the card date is not squeezed, got ' + dateBox.width);
+    const nameBox = await page.locator('#rows tr:has-text("Sam Rivera") td.c-name').boundingBox();
+    assert.ok(nameBox.height < 30, 'the name fits on one line, got ' + nameBox.height);
+    assert.match(await page.getAttribute('#rows tr:has-text("Sam Rivera") .reply', 'href'), /^mailto:sam@example\.com\?subject=Re%3A%20Your%20message/);
+    overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 0, 'contact list: no sideways scroll, got ' + overflow);
+    await page.waitForTimeout(150);
+    await shot(page, 'contact-list-phone');
+    await page.click('#rows tr:has-text("Sam Rivera")');
+    await page.waitForSelector('#detail[open]');
+    const cbox = await page.locator('#detail').boundingBox();
+    assert.equal(Math.round(cbox.width), 390);
+    assert.equal(await page.textContent('#d-topic'), 'Catering');
+    await page.waitForTimeout(200);
+    await shot(page, 'contact-detail-phone');
+    await page.click('#detail .back');
+
+    // The narrowest phones in common use, on both tabs.
     await page.setViewportSize({ width: 320, height: 640 });
+    overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 0, '320px contact: no sideways scroll, got ' + overflow);
+    assert.equal(await page.isVisible('#tab-contact .tab-rest'), true, 'still read out, even if clipped');
+    const t1 = await page.locator('#tab-franchise').boundingBox(), t2 = await page.locator('#tab-contact').boundingBox();
+    assert.ok(Math.abs(t1.y - t2.y) < 2, 'tabs stay on one line at 320px');
+    await page.click('#tab-franchise');
+    await page.waitForSelector('#rows tr:has-text("Lee Park")');
     overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(overflow <= 0, '320px: no sideways scroll, got ' + overflow);
     await ctx.close();

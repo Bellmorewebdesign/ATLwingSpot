@@ -1,4 +1,4 @@
-# Franchise submissions: archive and dashboard
+# Franchise submissions: archive and dashboard (the Admin Portal)
 
 A durable, login-protected copy of every franchising submission, kept alongside
 the existing email. Email keeps working exactly as it does today (it is where
@@ -214,6 +214,32 @@ while the dashboard is built.
   (stored only as a keyed hash), and `X-Content-Type-Options: nosniff`.
 - AWS WAF cannot be attached to this kind of API (HTTP API); the limits above
   do that job inside the function.
+
+### Phase 2.2: the Admin Portal (`dashboard/`, written and tested, not deployed)
+
+The dashboard becomes the **ATL Wing Spot Admin Portal**, with two tabs after
+the same sign-in:
+
+- **Franchise Submissions**: everything above, unchanged (same endpoints,
+  data, search, sort, archive, notes, history, import, export).
+- **Contact Submissions**: every Contact Us form submission, stored by the
+  contact stack (`aws/contact-form`, table `atl-contact-submissions`). Date
+  and time, name, email, phone, inquiry topic and location; search, sort by
+  any column, archive view, details with notes and history, Reply and Call,
+  CSV export. No import and no create: contact rows only come from the form.
+
+Each tab has its own endpoints, behind the same Cognito JWT authorizer,
+CloudFront secret and signed-out-device check as the franchise routes:
+`GET /api/contacts`, `GET /api/contacts/{id}`, `PATCH /api/contacts/{id}`
+(notes, last contacted, archive flag only). The API's role gets GetItem,
+Query and UpdateItem on the contact table and nothing else (no PutItem, no
+DeleteItem). Contact history shares the audit table under the key
+`contact#<id>`. If the contact stack is not deployed yet, the tab says "not
+set up yet" and the franchise tab is unaffected.
+
+Deploy order: the contact stack first (`aws/contact-form/README.md`), then
+`./deploy.sh` here as usual. Nothing in Cognito, the sign-in page or the
+franchise data changes.
 
 ### Phase 3: hardening (not started)
 

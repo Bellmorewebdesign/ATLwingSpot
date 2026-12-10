@@ -184,3 +184,52 @@ test('paginate splits any number of leads into pages', () => {
   assert.equal(L.paginate(100, 1, 33).size, 50, 'unknown page size falls back to 50');
   assert.deepEqual(L.paginate(101, 2, 100), { page: 2, pages: 2, size: 100, start: 100, end: 101 });
 });
+
+// ------------------------------------------------------------ Contact Us tab
+
+const CONTACTS = [
+  { submissionId: 'a', createdAt: '2026-12-03T10:00:00Z', name: 'zoe brown', topic: 'Catering', location: 'Nutley, Nutley, NJ', email: 'z@x.co', phone: '' },
+  { submissionId: 'b', createdAt: '2026-12-01T10:00:00Z', name: 'Ana Diaz', topic: 'General', location: '', email: 'a@x.co', phone: '718-555-0100' },
+  { submissionId: 'c', createdAt: '2026-12-02T10:00:00Z', name: 'Lee Park', topic: 'A location', location: 'Brooklyn, Brooklyn, NY', email: 'l@x.co', phone: '1-201-555-0100' },
+];
+
+test('contact sorts cover every contact column and each has a label', () => {
+  assert.deepEqual(L.CONTACT_SORT_KEYS, ['createdAt', 'name', 'topic', 'location', 'email', 'phone']);
+  for (const k of L.CONTACT_SORT_KEYS) {
+    assert.ok(L.CONTACT_SORTS.some((s) => s[0] === k && s[1] === 'asc'), k + ' asc');
+    assert.ok(L.CONTACT_SORTS.some((s) => s[0] === k && s[1] === 'desc'), k + ' desc');
+  }
+  assert.ok(!L.CONTACT_SORT_KEYS.includes('message'), 'contact rows have no message');
+});
+
+test('contact rows sort by their single name field, topic and location', () => {
+  assert.deepEqual(ids(L.sortRows(CONTACTS, 'createdAt', 'desc')), 'acb');
+  assert.deepEqual(ids(L.sortRows(CONTACTS, 'name', 'asc')), 'bca', 'case-insensitive');
+  assert.deepEqual(ids(L.sortRows(CONTACTS, 'topic', 'asc')), 'cab');
+  assert.deepEqual(ids(L.sortRows(CONTACTS, 'location', 'asc')), 'cab', 'blank location last');
+  assert.deepEqual(ids(L.sortRows(CONTACTS, 'location', 'desc')), 'acb', 'blank still last');
+  assert.deepEqual(ids(L.sortRows(CONTACTS, 'phone', 'asc')), 'cba');
+});
+
+test('displayName reads either kind of row', () => {
+  assert.equal(L.displayName({ name: '  Sam Rivera ' }), 'Sam Rivera');
+  assert.equal(L.displayName({ firstName: 'Lee', lastName: 'Park' }), 'Lee Park');
+  assert.equal(L.displayName({}), '');
+});
+
+test('replyDraft for a contact uses its own subject and greets by first name', () => {
+  const d = L.replyDraft({ name: 'Sam Rivera', email: 'sam@example.com', topic: 'Catering' }, 'Dec 1, 2026',
+    { subject: 'Re: Your message to ATL Wing Spot' });
+  assert.equal(d.subject, 'Re: Your message to ATL Wing Spot');
+  assert.equal(d.body, 'Hi Sam,\n\n\n');
+  assert.equal(new URL(d.gmail).searchParams.get('su'), 'Re: Your message to ATL Wing Spot');
+  assert.ok(d.mailto.includes('subject=Re%3A%20Your%20message%20to%20ATL%20Wing%20Spot'));
+  // The franchise draft is unchanged when no subject is given.
+  assert.equal(L.replyDraft({ firstName: 'A', email: 'a@b.co' }).subject, 'Re: Your ATL Wing Spot franchise inquiry');
+});
+
+test('contact export guards visitor text against spreadsheet formulas', () => {
+  const csv = L.toCsv([{ name: '=HYPERLINK("x")', location: '+1 NJ', topic: 'General' }],
+    [['name', 'Name'], ['location', 'Location'], ['topic', 'Topic']]);
+  assert.equal(csv, 'Name,Location,Topic\r\n"\'=HYPERLINK(""x"")",\'+1 NJ,General\r\n');
+});

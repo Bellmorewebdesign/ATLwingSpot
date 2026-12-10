@@ -58,6 +58,13 @@ if [[ -n "$DOMAIN" && -z "$CERT_ARN" ]]; then
   exit 1
 fi
 
+# The Contact Submissions tab reads the contact stack's table. Deploying
+# without it is safe (that tab says "not set up yet"), but say so.
+if ! aws dynamodb describe-table --table-name atl-contact-submissions --region "$REGION" >/dev/null 2>&1; then
+  printf '\n    note: table atl-contact-submissions not found. Deploy aws/contact-form first,\n'
+  printf '          or the Contact Submissions tab will show "not set up yet".\n'
+fi
+
 say "Stack ${STACK} (${REGION})"
 ok "domain:      ${DOMAIN:-(none, cloudfront.net address)}"
 ok "require MFA: ${REQUIRE_MFA}"

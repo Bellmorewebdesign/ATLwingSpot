@@ -1,12 +1,15 @@
 """
-API behind the franchise dashboard.
+API behind the ATL Wing Spot Admin Portal (franchise and Contact Us submissions).
 
 Routes (all behind the Cognito JWT authorizer on the HTTP API):
 
-    GET   /api/submissions            list, newest first; ?status= ?archived=1 ?cursor=
-    POST  /api/submissions            add one by hand, or one row of a CSV import
-    GET   /api/submissions/{id}       one submission plus its change history
-    PATCH /api/submissions/{id}       status, notes, lastContactedAt, archived
+    GET   /api/submissions            franchise: list, newest first; ?status= ?archived=1 ?cursor=
+    POST  /api/submissions            franchise: add one by hand, or one row of a CSV import
+    GET   /api/submissions/{id}       franchise: one submission plus its change history
+    PATCH /api/submissions/{id}       franchise: status, notes, lastContactedAt, archived
+    GET   /api/contacts               Contact Us: list, newest first; ?archived=1 ?cursor=
+    GET   /api/contacts/{id}          Contact Us: one submission plus its change history
+    PATCH /api/contacts/{id}          Contact Us: notes, lastContactedAt, archived
     GET   /api/sessions               signed-in devices: IP, place, browser, OS
     DELETE /api/sessions/{id}         sign one device out
     POST  /api/sessions/revoke-others sign every other device out
@@ -30,11 +33,14 @@ What it deliberately cannot do:
 * Delete. There is no DeleteItem permission and no route for it. "Archive" sets
   a timestamp, and unarchiving removes it.
 * Change what the applicant sent. Name, email, phone, territory and message
-  are only ever written on create; PATCH refuses them.
+  are only ever written on create; PATCH refuses them. Contact Us rows are
+  only ever written by their archive worker; there is no route to create one.
 * Create a row by accident. Every PATCH is conditional on the row existing.
 
 Every change is written to the audit table with who made it and the before
-and after values. Nothing about applicants is written to CloudWatch.
+and after values. Contact Us changes share that table under the key
+"contact#<id>" ("#" never appears in a submission id), so the two kinds of
+history cannot mix. Nothing about applicants is written to CloudWatch.
 """
 
 import base64
@@ -59,6 +65,8 @@ LOG = logging.getLogger()
 LOG.setLevel(logging.INFO)
 
 TABLE_NAME = os.environ.get("TABLE_NAME", "atl-franchise-submissions")
+# Contact Us submissions (stack atl-contact-form). Read and annotated only.
+CONTACT_TABLE = os.environ.get("CONTACT_TABLE", "atl-contact-submissions")
 AUDIT_TABLE = os.environ.get("AUDIT_TABLE", "atl-franchise-audit")
 SESSIONS_TABLE = os.environ.get("SESSIONS_TABLE", "atl-franchise-sessions")
 # Set by CloudFront on every request it forwards. Empty only in tests.
@@ -92,6 +100,27 @@ FIELDS = {
 }
 REQUIRED_ON_CREATE = ("firstName", "lastName", "email")
 EDITABLE = ("status", "notes", "lastContactedAt", "archived")
+CONTACT_EDITABLE = ("notes", "lastContactedAt", "archived")
+
+
+class _Collection:
+    """Where one kind of submission lives and what the portal may change."""
+
+    def __init__(self, kind, table_var, entity, editable, audit_prefix, statuses):
+        self.kind, self.table_var, self.entity = kind, table_var, entity
+        self.editable, self.audit_prefix, self.statuses = editable, audit_prefix, statuses
+
+    @property
+    def table(self):
+        # Read at call time, so configuration (and tests) can change it.
+        return globals()[self.table_var]
+
+    def audit_key(self, sid):
+        return self.audit_prefix + sid
+
+
+FRANCHISE = _Collection("franchise", "TABLE_NAME", "SUB", EDITABLE, "", True)
+CONTACT = _Collection("contact", "CONTACT_TABLE", "CONTACT", CONTACT_EDITABLE, "contact#", False)
 
 EMAIL_RE = re.compile(r"^[^\s@<>,;:\\\"]{1,64}@[A-Za-z0-9.-]{1,252}\.[A-Za-z]{2,}$")
 ID_RE = re.compile(r"^[A-Za-z0-9-]{1,100}$")
@@ -395,14 +424,14 @@ def _trim(value):
 
 # ---------------------------------------------------------------- routes
 
-def list_submissions(event, actor):
+def _list(coll, event):
     qs = event.get("queryStringParameters") or {}
     status = qs.get("status") or ""
-    if status and status not in STATUSES:
+    if status and (not coll.statuses or status not in STATUSES):
         raise HttpError(400, "invalid", "Unknown status.")
     archived = qs.get("archived") == "1"
 
-    kwargs = {"TableName": TABLE_NAME, "ScanIndexForward": False, "Limit": PAGE_LIMIT}
+    kwargs = {"TableName": coll.table, "ScanIndexForward": False, "Limit": PAGE_LIMIT}
     if status:
         kwargs.update(
             IndexName="by-status",
@@ -415,7 +444,7 @@ def list_submissions(event, actor):
             IndexName="by-created",
             KeyConditionExpression="#k = :k",
             ExpressionAttributeNames={"#k": "entity"},
-            ExpressionAttributeValues={":k": {"S": "SUB"}},
+            ExpressionAttributeValues={":k": {"S": coll.entity}},
         )
     kwargs["ExpressionAttributeNames"]["#a"] = "archivedAt"
     kwargs["FilterExpression"] = "attribute_exists(#a)" if archived else "attribute_not_exists(#a)"
@@ -429,28 +458,50 @@ def list_submissions(event, actor):
     }
 
 
-def get_submission(event, actor):
+def list_submissions(event, actor):
+    return _list(FRANCHISE, event)
+
+
+def list_contacts(event, actor):
+    return _list(CONTACT, event)
+
+
+def _get(coll, event):
     sid = _submission_id(event)
-    res = _dynamodb().get_item(TableName=TABLE_NAME, Key={"submissionId": {"S": sid}})
+    res = _dynamodb().get_item(TableName=coll.table, Key={"submissionId": {"S": sid}})
     if "Item" not in res:
         raise HttpError(404, "not_found", "No such submission.")
     hist = _dynamodb().query(
         TableName=AUDIT_TABLE,
         KeyConditionExpression="submissionId = :id",
-        ExpressionAttributeValues={":id": {"S": sid}},
+        ExpressionAttributeValues={":id": {"S": coll.audit_key(sid)}},
         ScanIndexForward=False,
         Limit=HISTORY_LIMIT,
     )
     return 200, {
         "submission": _plain(res["Item"]),
-        "history": [_plain(h) for h in hist.get("Items", [])],
+        "history": [_history_row(coll, h) for h in hist.get("Items", [])],
     }
 
 
-def update_submission(event, actor):
+def _history_row(coll, item):
+    row = _plain(item)
+    row["submissionId"] = row.get("submissionId", "")[len(coll.audit_prefix):]
+    return row
+
+
+def get_submission(event, actor):
+    return _get(FRANCHISE, event)
+
+
+def get_contact(event, actor):
+    return _get(CONTACT, event)
+
+
+def _update(coll, event, actor):
     sid = _submission_id(event)
     body = _body(event)
-    unknown = sorted(set(body) - set(EDITABLE))
+    unknown = sorted(set(body) - set(coll.editable))
     if unknown:
         raise HttpError(400, "invalid", "Those fields cannot be changed here: " + ", ".join(unknown))
     if not body:
@@ -517,7 +568,7 @@ def update_submission(event, actor):
 
     try:
         res = _dynamodb().update_item(
-            TableName=TABLE_NAME,
+            TableName=coll.table,
             Key={"submissionId": {"S": sid}},
             UpdateExpression=expr,
             ConditionExpression="attribute_exists(#id)",
@@ -547,9 +598,17 @@ def update_submission(event, actor):
     if was_archived != is_archived:
         changes["archived"] = {"from": was_archived, "to": is_archived}
     if changes:
-        _audit(sid, actor, "update", changes)
+        _audit(coll.audit_key(sid), actor, "update", changes)
 
     return 200, {"submission": new}
+
+
+def update_submission(event, actor):
+    return _update(FRANCHISE, event, actor)
+
+
+def update_contact(event, actor):
+    return _update(CONTACT, event, actor)
 
 
 def create_submission(event, actor):
@@ -777,6 +836,9 @@ ROUTES = {
     "POST /api/submissions": create_submission,
     "GET /api/submissions/{id}": get_submission,
     "PATCH /api/submissions/{id}": update_submission,
+    "GET /api/contacts": list_contacts,
+    "GET /api/contacts/{id}": get_contact,
+    "PATCH /api/contacts/{id}": update_contact,
 }
 
 
@@ -802,7 +864,14 @@ def handler(event, context):
             raise HttpError(404, "not_found", "No such route.")
         actor = _actor(event)
         _track_session(event, actor)
-        status, payload = fn(event, actor)
+        try:
+            status, payload = fn(event, actor)
+        except ClientError as exc:
+            # The contact stack not deployed yet: say so instead of a bare 500.
+            missing = exc.response.get("Error", {}).get("Code") == "ResourceNotFoundException"
+            if missing and route.startswith(("GET /api/contacts", "PATCH /api/contacts")):
+                raise HttpError(503, "not_set_up", "Contact submissions are not set up yet.")
+            raise
     except HttpError as err:
         status = err.status
         payload = {"error": err.code, "message": err.message}

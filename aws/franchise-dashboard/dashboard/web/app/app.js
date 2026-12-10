@@ -1,6 +1,10 @@
 /*
- * The dashboard, served only to a signed-in browser (see signin.js, which
- * loads this through /api/app/ and provides ATL_AUTH).
+ * The ATL Wing Spot Admin Portal, served only to a signed-in browser (see
+ * signin.js, which loads this through /api/app/ and provides ATL_AUTH).
+ *
+ * Two tabs, Franchise Submissions and Contact Submissions. Each has its own
+ * API path (both behind the same login), columns, search, sort, archive view
+ * and export; VIEWS below is the difference between them.
  *
  * Every API call carries the access token, which API Gateway checks before
  * any code runs; the API also refuses a sign-in that has been signed out.
@@ -104,7 +108,7 @@
     return d.getFullYear() === new Date().getFullYear() ? dayFmt.format(d) : yearFmt.format(d);
   }
   function fullName(s) {
-    return ((s.firstName || '') + ' ' + (s.lastName || '')).trim() || '(no name)';
+    return L.displayName(s) || '(no name)';
   }
 
   var toastTimer;
@@ -123,17 +127,62 @@
     }, 3200);
   }
 
-  // --------------------------------------------------------------- state
-  var state = { all: [], archived: null, showArchived: false, search: '', sortKey: 'createdAt', sortDir: 'desc',
-    current: null, page: 1, pageSize: Number(prefs.get('atl.pageSize')) || 50 };
+  // --------------------------------------------------------------- views
+  // [class, sort key, heading]. A null sort key is a column without sorting.
+  var VIEWS = {
+    franchise: {
+      path: '/submissions',
+      noun: 'lead', nouns: 'leads',
+      search: 'Search leads',
+      sorts: L.SORTS, sortKeys: L.SORT_KEYS, sortPref: 'atl.sort',
+      columns: [['c-date', 'createdAt', 'Received'], ['c-name', 'name', 'Name'], ['c-state', 'territory', 'State'],
+        ['c-email', 'email', 'Email'], ['c-phone', 'phone', 'Phone'], ['c-msg', 'message', 'Message'], ['c-reply', null, 'Reply']],
+      searched: ['firstName', 'lastName', 'email', 'phone', 'territory', 'message', 'notes'],
+      meta: function (s) { return [s.territory, s.phone].filter(Boolean).join(' · ') || s.email || ''; },
+      empty: 'No leads yet. New franchise inquiries will show up here.',
+      reply: null,
+      exportName: 'atl-franchise-leads-',
+      exportColumns: [
+        ['createdAt', 'Received'], ['firstName', 'First name'], ['lastName', 'Last name'], ['email', 'Email'],
+        ['phone', 'Phone'], ['territory', 'State'], ['message', 'Message'], ['notes', 'Notes'],
+        ['source', 'Source'], ['submissionId', 'ID'],
+      ],
+    },
+    contact: {
+      path: '/contacts',
+      noun: 'submission', nouns: 'submissions',
+      search: 'Search contact submissions',
+      sorts: L.CONTACT_SORTS, sortKeys: L.CONTACT_SORT_KEYS, sortPref: 'atl.sort.contact',
+      columns: [['c-date', 'createdAt', 'Received'], ['c-name', 'name', 'Name'], ['c-topic', 'topic', 'Topic'],
+        ['c-loc', 'location', 'Location'], ['c-email', 'email', 'Email'], ['c-phone', 'phone', 'Phone'], ['c-reply', null, 'Reply']],
+      searched: ['name', 'email', 'phone', 'topic', 'location', 'notes'],
+      meta: function (s) { return [s.topic, s.location, s.phone].filter(Boolean).join(' · ') || s.email || ''; },
+      empty: 'No contact submissions yet. New Contact Us form submissions will show up here.',
+      reply: { subject: 'Re: Your message to ATL Wing Spot' },
+      exportName: 'atl-contact-submissions-',
+      exportColumns: [
+        ['createdAt', 'Received'], ['name', 'Name'], ['email', 'Email'], ['phone', 'Phone'], ['topic', 'Topic'],
+        ['location', 'Location'], ['notes', 'Notes'], ['submissionId', 'ID'],
+      ],
+    },
+  };
 
-  (function restoreSort() {
-    var saved = String(prefs.get('atl.sort') || '').split(':');
-    if (L.SORT_KEYS.indexOf(saved[0]) !== -1 && (saved[1] === 'asc' || saved[1] === 'desc')) {
-      state.sortKey = saved[0];
-      state.sortDir = saved[1];
+  // --------------------------------------------------------------- state
+  // One state per tab, so switching tabs keeps each one's search, sort, page
+  // and archive view. Rows per page is shared.
+  var pageSize = Number(prefs.get('atl.pageSize')) || 50;
+  var states = {};
+  Object.keys(VIEWS).forEach(function (k) {
+    var st = { all: [], archived: null, showArchived: false, search: '', sortKey: 'createdAt', sortDir: 'desc',
+      current: null, page: 1, loaded: false, notice: '' };
+    var saved = String(prefs.get(VIEWS[k].sortPref) || '').split(':');
+    if (VIEWS[k].sortKeys.indexOf(saved[0]) !== -1 && (saved[1] === 'asc' || saved[1] === 'desc')) {
+      st.sortKey = saved[0];
+      st.sortDir = saved[1];
     }
-  })();
+    states[k] = st;
+  });
+  var viewKey = 'franchise', VIEW = VIEWS.franchise, state = states.franchise;
 
   function loadAll(archived) {
     var out = [];
@@ -142,7 +191,7 @@
       if (archived) q.set('archived', '1');
       if (cursor) q.set('cursor', cursor);
       var qs = q.toString();
-      return api('GET', '/submissions' + (qs ? '?' + qs : '')).then(function (res) {
+      return api('GET', VIEW.path + (qs ? '?' + qs : '')).then(function (res) {
         out = out.concat(res.items);
         return res.nextCursor ? page(res.nextCursor) : out;
       });
@@ -151,22 +200,30 @@
   }
 
   function refresh() {
+    var st = state, key = viewKey;
     $('count').textContent = 'Loading…';
-    return (state.showArchived ? loadAll(true) : loadAll(false)).then(function (rows) {
-      if (state.showArchived) state.archived = rows; else state.all = rows;
-      render();
+    return (st.showArchived ? loadAll(true) : loadAll(false)).then(function (rows) {
+      if (st.showArchived) st.archived = rows; else st.all = rows;
+      st.loaded = true;
+      st.notice = '';
+      if (key === viewKey) render();
     }).catch(function (e) {
-      if (e.status !== 401) { $('count').textContent = ''; toast(e.message, true); }
+      if (e.status === 401) return;
+      if (e.status === 503) {                     // that tab's data is not set up yet
+        st.notice = e.message;
+        if (key === viewKey) render();
+        return;
+      }
+      if (key === viewKey) { $('count').textContent = ''; toast(e.message, true); }
     });
   }
 
-  var SEARCHED = ['firstName', 'lastName', 'email', 'phone', 'territory', 'message', 'notes'];
   function visible() {
     var base = state.showArchived ? (state.archived || []) : state.all;
     var q = state.search.trim().toLowerCase();
     if (q) {
       base = base.filter(function (s) {
-        return fullName(s).toLowerCase().indexOf(q) !== -1 || SEARCHED.some(function (k) {
+        return fullName(s).toLowerCase().indexOf(q) !== -1 || VIEW.searched.some(function (k) {
           return String(s[k] || '').toLowerCase().indexOf(q) !== -1;
         });
       });
@@ -185,9 +242,9 @@
   // -------------------------------------------------------------- render
   function render() {
     var rows = visible();
-    var pg = L.paginate(rows.length, state.page, state.pageSize);
+    var pg = L.paginate(rows.length, state.page, pageSize);
     state.page = pg.page;
-    state.pageSize = pg.size;
+    pageSize = pg.size;
     $('rows').replaceChildren.apply($('rows'), rows.slice(pg.start, pg.end).map(rowFor));
     $('pager').hidden = rows.length <= L.PAGE_SIZES[0];
     $('page-info').textContent = 'Page ' + pg.page + ' of ' + pg.pages;
@@ -199,8 +256,10 @@
     $('view-archived').setAttribute('aria-pressed', state.showArchived ? 'true' : 'false');
 
     var total = (state.showArchived ? (state.archived || []) : state.all).length;
-    var noun = state.showArchived ? 'archived lead' : 'lead';
-    $('count').textContent = (state.search.trim()
+    var noun = state.showArchived ? 'archived ' + VIEW.noun : VIEW.noun;
+    $('archived-text').textContent = 'Showing archived ' + VIEW.nouns + '.';
+    $('back-to-inbox').textContent = 'Back to all ' + VIEW.nouns;
+    $('count').textContent = state.notice ? '' : (state.search.trim()
       ? rows.length + ' of ' + total + ' ' + noun + (total === 1 ? '' : 's') + ' match'
       : total + ' ' + noun + (total === 1 ? '' : 's')) +
       (pg.pages > 1 ? ' · showing ' + (pg.start + 1) + '–' + pg.end : '');
@@ -208,9 +267,50 @@
     var empty = !rows.length;
     $('empty').hidden = !empty;
     if (empty) {
-      $('empty').textContent = state.search.trim() ? 'No leads match “' + state.search.trim() + '”.'
-        : state.showArchived ? 'Nothing archived.' : 'No leads yet. New franchise inquiries will show up here.';
+      $('empty').textContent = state.notice ? state.notice
+        : state.search.trim() ? 'No ' + VIEW.nouns + ' match “' + state.search.trim() + '”.'
+        : state.showArchived ? 'Nothing archived.' : VIEW.empty;
     }
+  }
+
+  // The table head for the open tab. Click a heading to sort by it, again to flip.
+  function buildHead() {
+    $('list').dataset.view = viewKey;
+    var cells = VIEW.columns.map(function (c) {
+      if (!c[1]) return el('th', { class: c[0] }, el('span', { class: 'sr-only' }, c[2]));
+      return el('th', { class: c[0] }, el('button', { type: 'button', 'data-sort': c[1], onclick: function () {
+        if (c[1] === state.sortKey) setSort(c[1], state.sortDir === 'asc' ? 'desc' : 'asc');
+        else setSort(c[1], L.defaultDir(c[1]));
+      } }, c[2]));
+    });
+    $('head-row').replaceChildren.apply($('head-row'), cells);
+    var sel = $('sort');
+    sel.replaceChildren.apply(sel, VIEW.sorts.map(function (o) { return el('option', { value: o[0] + ':' + o[1] }, o[2]); }));
+  }
+
+  // Switch tab: its own columns, search, sort and data. Loaded the first time it opens.
+  function showView(key) {
+    if (!VIEWS[key]) key = 'franchise';
+    viewKey = key;
+    VIEW = VIEWS[key];
+    state = states[key];
+    prefs.set('atl.tab', key);
+    document.querySelectorAll('.tab').forEach(function (t) {
+      var on = t.dataset.view === key;
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
+      t.tabIndex = on ? 0 : -1;
+    });
+    $('panel').setAttribute('aria-labelledby', 'tab-' + key);
+    document.querySelectorAll('[data-only]').forEach(function (n) { n.hidden = n.dataset.only !== key; });
+    $('search').value = state.search;
+    $('search').placeholder = VIEW.search;
+    $('search').setAttribute('aria-label', VIEW.search);
+    buildHead();
+    renderSort();
+    $('archived-banner').hidden = !state.showArchived;
+    $('view-archived').setAttribute('aria-pressed', state.showArchived ? 'true' : 'false');
+    if (state.loaded) render();
+    else { $('rows').replaceChildren(); $('empty').hidden = true; $('pager').hidden = true; refresh(); }
   }
 
   function renderSort() {
@@ -234,7 +334,7 @@
     state.page = 1;
     state.sortKey = key;
     state.sortDir = dir;
-    prefs.set('atl.sort', key + ':' + dir);
+    prefs.set(VIEW.sortPref, key + ':' + dir);
     render();
   }
 
@@ -252,7 +352,7 @@
     };
   }
   function replyButton(s, cls) {
-    var draft = L.replyDraft(s, when(s.createdAt));
+    var draft = L.replyDraft(s, when(s.createdAt), VIEW.reply);
     if (!draft) return null;
     return el('a', { class: cls, href: draft.mailto, onclick: onReply(draft),
       'aria-label': 'Reply to ' + fullName(s) }, 'Reply');
@@ -260,7 +360,23 @@
 
   function rowFor(s) {
     function open() { openDetail(s.submissionId); }
-    var meta = [s.territory, s.phone].filter(Boolean).join(' · ') || s.email || '';
+    var cells = {
+      'c-date': function () {
+        return [el('span', { class: 'd-long', title: when(s.createdAt) }, whenList(s.createdAt)),
+          el('span', { class: 'd-short' }, whenShort(s.createdAt))];
+      },
+      'c-name': function () { return fullName(s); },
+      'c-state': function () { return s.territory || '—'; },
+      'c-topic': function () { return s.topic || '—'; },
+      'c-loc': function () { return s.location || '—'; },
+      'c-email': function () { return s.email || '—'; },
+      'c-phone': function () { return s.phone || '—'; },
+      'c-msg': function () { return L.preview(s.message) || 'No message'; },
+      'c-reply': function () { return replyButton(s, 'btn btn-sm reply'); },
+    };
+    var tds = VIEW.columns.map(function (c) { return el('td', { class: c[0] }, cells[c[0]]()); });
+    // On a phone the row is a card; this line stands in for the hidden columns.
+    tds.splice(tds.length - 1, 0, el('td', { class: 'c-meta' }, VIEW.meta(s)));
     return el('tr', {
       tabindex: '0',
       onclick: open,
@@ -268,22 +384,12 @@
         if (e.target !== e.currentTarget) return;   // Enter on the Reply button
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
       },
-    },
-    el('td', { class: 'c-date' },
-      el('span', { class: 'd-long', title: when(s.createdAt) }, whenList(s.createdAt)),
-      el('span', { class: 'd-short' }, whenShort(s.createdAt))),
-    el('td', { class: 'c-name' }, fullName(s)),
-    el('td', { class: 'c-state' }, s.territory || '—'),
-    el('td', { class: 'c-email' }, s.email || '—'),
-    el('td', { class: 'c-phone' }, s.phone || '—'),
-    el('td', { class: 'c-meta' }, meta),
-    el('td', { class: 'c-msg' }, L.preview(s.message) || 'No message'),
-    el('td', { class: 'c-reply' }, replyButton(s, 'btn btn-sm reply')));
+    }, tds);
   }
 
   // -------------------------------------------------------------- detail
   function openDetail(id) {
-    return api('GET', '/submissions/' + encodeURIComponent(id)).then(function (res) {
+    return api('GET', VIEW.path + '/' + encodeURIComponent(id)).then(function (res) {
       state.current = res.submission;
       fillDetail(res.submission, res.history || []);
       if (!$('detail').open) {
@@ -296,7 +402,7 @@
   function fillDetail(s, history) {
     $('d-name').textContent = fullName(s);
     $('d-received').textContent = 'Received ' + when(s.createdAt) + (s.archivedAt ? ' · Archived' : '');
-    var reply = $('d-reply-btn'), call = $('d-call-btn'), draft = L.replyDraft(s, when(s.createdAt));
+    var reply = $('d-reply-btn'), call = $('d-call-btn'), draft = L.replyDraft(s, when(s.createdAt), VIEW.reply);
     reply.hidden = !draft;
     if (draft) {
       reply.href = draft.mailto;
@@ -308,17 +414,20 @@
     $('d-email').replaceChildren(s.email ? el('a', { href: 'mailto:' + s.email }, s.email) : '—');
     $('d-phone').textContent = s.phone || '—';
     $('d-territory').textContent = s.territory || '—';
-    $('d-source').textContent = s.source === 'import' ? 'Imported' : s.source === 'manual' ? 'Added by hand' : 'Website form';
+    $('d-topic').textContent = s.topic || '—';
+    $('d-location').textContent = s.location || '—';
+    $('d-source').textContent = s.source === 'import' ? 'Imported' : s.source === 'manual' ? 'Added by hand'
+      : viewKey === 'contact' ? 'Contact Us form' : 'Website form';
     $('d-message').textContent = s.message || 'No message.';
     $('d-notes').value = s.notes || '';
-    $('d-archive').textContent = s.archivedAt ? 'Move back to leads' : 'Archive';
+    $('d-archive').textContent = s.archivedAt ? 'Move back to ' + VIEW.nouns : 'Archive';
     var items = history.length ? history.map(historyItem) : [el('li', { class: 'muted' }, 'No changes yet.')];
     $('d-history').replaceChildren.apply($('d-history'), items);
   }
 
   function describeChange(k, c) {
     if (k === 'notes') return c.to ? 'Notes updated' : 'Notes cleared';
-    if (k === 'archived') return c.to ? 'Archived' : 'Moved back to leads';
+    if (k === 'archived') return c.to ? 'Archived' : 'Moved back to ' + VIEW.nouns;
     if (k === 'status') return 'Status changed';
     if (k === 'lastContactedAt') return 'Last contacted changed';
     return k;
@@ -340,7 +449,7 @@
 
   function saveChange(patch, msg) {
     var id = state.current.submissionId;
-    return api('PATCH', '/submissions/' + encodeURIComponent(id), patch).then(function (res) {
+    return api('PATCH', VIEW.path + '/' + encodeURIComponent(id), patch).then(function (res) {
       replaceLocal(res.submission);
       render();
       toast(msg);
@@ -422,20 +531,14 @@
   }
 
   // -------------------------------------------------------------- export
-  var EXPORT_COLUMNS = [
-    ['createdAt', 'Received'], ['firstName', 'First name'], ['lastName', 'Last name'], ['email', 'Email'],
-    ['phone', 'Phone'], ['territory', 'State'], ['message', 'Message'], ['notes', 'Notes'],
-    ['source', 'Source'], ['submissionId', 'ID'],
-  ];
-
   function exportCsv() {
     var rows = visible();
     if (!rows.length) { toast('Nothing to export'); return; }
     var csv = L.toCsv(rows.map(function (s) {
       return Object.assign({}, s, { source: s.source || 'website form' });
-    }), EXPORT_COLUMNS);
+    }), VIEW.exportColumns);
     var url = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }));
-    var a = el('a', { href: url, download: 'atl-franchise-leads-' + new Date().toISOString().slice(0, 10) + '.csv' });
+    var a = el('a', { href: url, download: VIEW.exportName + new Date().toISOString().slice(0, 10) + '.csv' });
     document.body.append(a);
     a.click();
     a.remove();
@@ -568,16 +671,22 @@
     $('signout').addEventListener('click', function () { signOut(); });
 
     var sel = $('sort');
-    sel.replaceChildren.apply(sel, L.SORTS.map(function (s) { return el('option', { value: s[0] + ':' + s[1] }, s[2]); }));
     sel.addEventListener('change', function () {
       var v = sel.value.split(':');
       setSort(v[0], v[1]);
     });
-    document.querySelectorAll('.list th button').forEach(function (b) {
-      b.addEventListener('click', function () {
-        var key = b.dataset.sort;
-        if (key === state.sortKey) setSort(key, state.sortDir === 'asc' ? 'desc' : 'asc');
-        else setSort(key, L.defaultDir(key));
+
+    // Tabs: click, or the arrow keys between them (the ARIA tabs pattern).
+    var tabs = Array.prototype.slice.call(document.querySelectorAll('.tab'));
+    tabs.forEach(function (t, i) {
+      t.addEventListener('click', function () { if (t.dataset.view !== viewKey) showView(t.dataset.view); });
+      t.addEventListener('keydown', function (e) {
+        var step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+        if (!step) return;
+        e.preventDefault();
+        var next = tabs[(i + step + tabs.length) % tabs.length];
+        next.focus();
+        showView(next.dataset.view);
       });
     });
 
@@ -585,7 +694,7 @@
     var size = $('page-size');
     size.replaceChildren.apply(size, L.PAGE_SIZES.map(function (n) { return el('option', { value: String(n) }, String(n)); }));
     size.addEventListener('change', function () {
-      state.pageSize = Number(size.value);
+      pageSize = Number(size.value);
       prefs.set('atl.pageSize', size.value);
       state.page = 1;
       render();
@@ -632,10 +741,11 @@
       if (!state.current) return;
       var patch = notesEdit();                  // keep anything typed but not saved
       patch.archived = !state.current.archivedAt;
-      saveChange(patch, patch.archived ? 'Archived' : 'Moved back to leads');
+      saveChange(patch, patch.archived ? 'Archived' : 'Moved back to ' + VIEW.nouns);
     });
 
     $('import').addEventListener('click', function () {
+      if (viewKey !== 'franchise') return;      // imports are franchise leads only
       importRows = null;
       $('import-file').value = '';
       $('import-file').disabled = false;
@@ -650,12 +760,11 @@
 
   function start() {
     wire();
-    renderSort();
-    document.title = 'Leads';
+    document.title = 'Admin Portal';
     lastActive = Date.now();
     $('app').hidden = false;
     $('who').textContent = username();
-    return refresh();
+    showView(prefs.get('atl.tab') || 'franchise');
   }
 
   window.ATL_APP = { start: start };

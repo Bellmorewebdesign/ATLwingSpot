@@ -11,6 +11,12 @@ Parameters:
     Type: String
     Default: atl-franchise-submissions
     Description: The submissions table created by the archive stack.
+  ContactTableName:
+    Type: String
+    Default: atl-contact-submissions
+    Description: >
+      The Contact Us submissions table created by the contact stack
+      (aws/contact-form, stack atl-contact-form). Read and annotated only.
   DomainName:
     Type: String
     Default: ''
@@ -242,6 +248,36 @@ Resources:
       AuthorizerId: !Ref JwtAuthorizer
       Target: !Sub integrations/${ApiIntegration}
 
+  # Admin Portal, Contact Submissions tab. Same JWT authorizer as the
+  # franchise routes. No create and no delete route: rows come only from the
+  # contact archive worker.
+  ContactsListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/contacts
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${ApiIntegration}
+
+  ContactsGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/contacts/{id}
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${ApiIntegration}
+
+  ContactsUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PATCH /api/contacts/{id}
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${ApiIntegration}
+
   AppTicketRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties:
@@ -301,7 +337,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: atl-franchise-dashboard-api
-      Description: Reads and updates franchise submissions for the dashboard.
+      Description: Admin Portal API. Reads and updates franchise and Contact Us submissions.
       CodeUri: src/api/
       Handler: api.handler
       Runtime: python3.12
@@ -311,6 +347,7 @@ Resources:
       Environment:
         Variables:
           TABLE_NAME: !Ref TableName
+          CONTACT_TABLE: !Ref ContactTableName
           AUDIT_TABLE: !Ref AuditTable
           SESSIONS_TABLE: !Ref SessionsTable
           TICKETS_TABLE: !Ref TicketsTable
@@ -325,6 +362,14 @@ Resources:
               Resource:
                 - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableName}
                 - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableName}/index/*
+            # Contact Us: read and annotate (notes, archive flag) only. No
+            # PutItem, so the portal cannot create a contact row either.
+            - Sid: ContactSubmissions
+              Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:UpdateItem]
+              Resource:
+                - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ContactTableName}
+                - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ContactTableName}/index/*
             - Sid: Audit
               Effect: Allow
               Action: [dynamodb:PutItem, dynamodb:Query]

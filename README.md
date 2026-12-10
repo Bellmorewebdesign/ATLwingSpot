@@ -81,10 +81,12 @@ its tests and an idempotent setup script live in
 [`aws/franchise-form/`](aws/franchise-form/README.md).
 
 The contact form posts the same way, to `POST /contact` on the same API, handled by
-its own Lambda (`atl-contact-form`) that emails contactus@atlwingspot.com only. It
-has no Message field. Handler, tests and AWS setup steps live in
-[`aws/contact-form/`](aws/contact-form/README.md); the frontend must not go live
-until that Lambda and route are deployed.
+its own Lambda (`atl-contact-form`) that emails contactus@atlwingspot.com (plus an
+optional testing BCC set in the Lambda's environment). It has no Message field. Every
+submission is also stored permanently in its own table (`atl-contact-submissions`) and
+shown in the Admin Portal's Contact Submissions tab. The stack, tests and step-by-step
+AWS setup live in [`aws/contact-form/`](aws/contact-form/README.md); the frontend must
+not go live until that stack is deployed.
 
 Nothing secret is in the browser bundle: the only things the frontend knows are
 the public endpoint URL and the public Turnstile site key. The recipient address, the SES identity and the

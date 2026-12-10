@@ -1,5 +1,5 @@
 /*
- * Pure helpers for the dashboard: CSV in and out, column matching, date and
+ * Pure helpers for the Admin Portal (franchise and Contact Us tabs): CSV in and out, column matching, date and
  * status clean-up. No DOM and no network, so they run under Node for tests.
  */
 (function (root) {
@@ -193,12 +193,28 @@
     ['phone', 'asc', 'Phone 0–9'], ['phone', 'desc', 'Phone 9–0'],
     ['message', 'asc', 'Message A–Z'], ['message', 'desc', 'Message Z–A'],
   ];
+  // Contact Us submissions: one name field, a topic and a location, no message.
+  var CONTACT_SORT_KEYS = ['createdAt', 'name', 'topic', 'location', 'email', 'phone'];
+  var CONTACT_SORTS = [
+    ['createdAt', 'desc', 'Newest first'], ['createdAt', 'asc', 'Oldest first'],
+    ['name', 'asc', 'Name A–Z'], ['name', 'desc', 'Name Z–A'],
+    ['topic', 'asc', 'Topic A–Z'], ['topic', 'desc', 'Topic Z–A'],
+    ['location', 'asc', 'Location A–Z'], ['location', 'desc', 'Location Z–A'],
+    ['email', 'asc', 'Email A–Z'], ['email', 'desc', 'Email Z–A'],
+    ['phone', 'asc', 'Phone 0–9'], ['phone', 'desc', 'Phone 9–0'],
+  ];
   function defaultDir(key) { return key === 'createdAt' ? 'desc' : 'asc'; }
+
+  /* A franchise row has firstName and lastName; a contact row has name. */
+  function displayName(row) {
+    if (typeof row.name === 'string' && row.name.trim()) return row.name.trim();
+    return ((row.firstName || '') + ' ' + (row.lastName || '')).trim();
+  }
 
   var collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
 
   function sortValue(row, key) {
-    if (key === 'name') return ((row.firstName || '') + ' ' + (row.lastName || '')).trim();
+    if (key === 'name') return displayName(row);
     if (key === 'phone') {
       // Digits only, without a leading US country code, so "1-212-…" sorts
       // with the other 212 numbers instead of after every 10-digit one.
@@ -234,11 +250,13 @@
 
   function enc(v) { return encodeURIComponent(v); }
 
-  function replyDraft(row, receivedText) {
+  /* opts.subject replaces the franchise subject (the Contact tab uses its own). */
+  function replyDraft(row, receivedText, opts) {
     var email = String(row.email || '').trim();
     if (!email) return null;
-    var first = String(row.firstName || '').trim();
-    var name = ((row.firstName || '') + ' ' + (row.lastName || '')).trim() || email;
+    var subject = (opts && opts.subject) || REPLY_SUBJECT;
+    var first = String(row.firstName || '').trim() || displayName(row).split(/\s+/)[0] || '';
+    var name = displayName(row) || email;
     var msg = String(row.message || '').trim();
     if (msg.length > QUOTE_LIMIT) msg = msg.slice(0, QUOTE_LIMIT).replace(/\s+\S*$/, '') + ' …';
     var lines = ['Hi ' + (first || 'there') + ',', '', '', ''];
@@ -248,13 +266,13 @@
     }
     return {
       to: email,
-      subject: REPLY_SUBJECT,
+      subject: subject,
       body: lines.join('\n'),
       // RFC 6068: line breaks in a mailto body are CRLF.
       mailto: 'mailto:' + enc(email).replace(/%40/g, '@') +
-        '?subject=' + enc(REPLY_SUBJECT) + '&body=' + enc(lines.join('\r\n')),
+        '?subject=' + enc(subject) + '&body=' + enc(lines.join('\r\n')),
       gmail: 'https://mail.google.com/mail/?view=cm&fs=1&to=' + enc(email) +
-        '&su=' + enc(REPLY_SUBJECT) + '&body=' + enc(lines.join('\n')),
+        '&su=' + enc(subject) + '&body=' + enc(lines.join('\n')),
     };
   }
 
@@ -277,6 +295,9 @@
     replyDraft: replyDraft,
     SORT_KEYS: SORT_KEYS,
     SORTS: SORTS,
+    CONTACT_SORT_KEYS: CONTACT_SORT_KEYS,
+    CONTACT_SORTS: CONTACT_SORTS,
+    displayName: displayName,
     defaultDir: defaultDir,
     sortRows: sortRows,
     preview: preview,

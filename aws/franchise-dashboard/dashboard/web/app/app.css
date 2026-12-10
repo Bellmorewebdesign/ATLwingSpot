@@ -1,4 +1,4 @@
-/* The dashboard's styles, served only after sign-in (see signin.js). */
+/* The Admin Portal's styles, served only after sign-in (see signin.js). */
 
 /* ------------------------------------------------------------ app bar */
 .bar {
@@ -15,6 +15,24 @@
 }
 .bar-right { display: flex; align-items: center; gap: 12px; }
 .who { font-weight: 700; font-size: 14px; color: var(--ink-mute); }
+
+/* ------------------------------------------------------------ tabs */
+.tabs {
+  display: inline-flex; gap: 4px; padding: 4px; margin-bottom: 16px; max-width: 100%;
+  background: var(--paper); border-radius: var(--r-pill); box-shadow: var(--shadow);
+}
+.tab {
+  appearance: none; border: 0; cursor: pointer; border-radius: var(--r-pill); padding: 11px 20px;
+  background: none; color: var(--ink-mute); font: inherit; font-weight: 800; font-size: 12.5px;
+  letter-spacing: .12em; text-transform: uppercase; white-space: nowrap; transition: background .15s, color .15s;
+}
+.tab:hover { color: var(--ink); background: var(--cream-warm); }
+.tab[aria-selected="true"] { background: var(--ink); color: var(--cream); box-shadow: inset 0 -3px 0 var(--orange); }
+.tab:focus-visible { outline: 3px solid var(--cyan); outline-offset: 2px; }
+
+/* Parts of the page that belong to one tab only (see data-only in app.html). */
+.only { display: contents; }
+[data-only][hidden] { display: none !important; }
 
 /* ------------------------------------------------------------ list */
 .main { max-width: 1440px; margin: 0 auto; padding: 20px clamp(16px, 3vw, 32px) 56px; }
@@ -51,6 +69,13 @@
 .c-phone { width: 11%; }
 .c-msg { width: 24%; }
 .c-reply { width: 8%; }
+/* Contact tab: no message column, so its other columns get the room. */
+.list[data-view="contact"] th.c-date { width: 15%; }
+.list[data-view="contact"] th.c-name { width: 16%; }
+.c-topic { width: 11%; }
+.c-loc { width: 18%; }
+.list[data-view="contact"] th.c-email { width: 20%; }
+.list[data-view="contact"] th.c-phone { width: 12%; }
 td.c-reply { padding-top: 8px; padding-bottom: 8px; text-align: right; overflow: visible; }
 .btn.reply { padding: .6em 1em; font-size: 12px; }
 td.c-name { font-weight: 800; }
@@ -137,6 +162,11 @@ dialog::backdrop { background: rgba(18, 16, 18, .55); }
 @media (max-width: 1100px) {
   .c-email { display: none; }
   .c-date { width: 17%; } .c-name { width: 17%; } .c-state { width: 12%; } .c-phone { width: 14%; } .c-msg { width: 29%; } .c-reply { width: 11%; }
+  .list[data-view="contact"] th.c-date { width: 18%; }
+  .list[data-view="contact"] th.c-name { width: 20%; }
+  .list[data-view="contact"] th.c-topic { width: 14%; }
+  .list[data-view="contact"] th.c-loc { width: 23%; }
+  .list[data-view="contact"] th.c-phone { width: 14%; }
 }
 
 /* ------------------------------------------------------------ phones */
@@ -150,6 +180,8 @@ dialog::backdrop { background: rgba(18, 16, 18, .55); }
   .mobile-only { display: flex !important; }
   .pager .per-page { flex-basis: 100%; justify-content: center; }
   .main { padding: 14px 16px 40px; }
+  .tabs { display: flex; width: 100%; margin-bottom: 12px; }
+  .tab { flex: 1 1 0; padding: 11px 8px; font-size: 12px; letter-spacing: .08em; }
   .search { flex-basis: 100%; }
   .sort-pick { flex: 1 1 100%; }
   .sort-pick select { flex: 1; min-width: 0; }
@@ -167,7 +199,7 @@ dialog::backdrop { background: rgba(18, 16, 18, .55); }
     gap: 3px 12px; background: var(--paper); border-radius: 18px; padding: 14px 16px; margin-bottom: 10px; box-shadow: var(--shadow);
   }
   .list td { display: block; padding: 0; border: 0; width: auto; }
-  td.c-email, td.c-state, td.c-phone { display: none; }
+  td.c-email, td.c-state, td.c-phone, td.c-topic, td.c-loc { display: none; }
   td.c-name { grid-area: name; font-size: 16px; white-space: normal; overflow-wrap: anywhere; }
   td.c-date { grid-area: date; font-size: 13px; color: var(--ink-mute); font-weight: 700; text-align: right; width: auto; }
   td.c-meta { grid-area: meta; display: block; font-size: 14px; color: var(--ink-soft); align-self: center; }
@@ -190,4 +222,10 @@ dialog::backdrop { background: rgba(18, 16, 18, .55); }
   .icon.back { display: grid; }
   .icon.close { display: none; }
   .contact-actions .btn { flex: 1 1 0; padding-block: 1em; font-size: 15px; }
+}
+
+/* The narrowest phones: "Franchise" and "Contact" on the tabs; the word
+   "Submissions" stays for screen readers. */
+@media (max-width: 420px) {
+  .tab-rest { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 }
