@@ -84,7 +84,7 @@ function retryAfterFrom(res, payload) {
  */
 export async function submitFranchiseInquiry(
   values,
-  { honeypotName, honeypotValue = '', turnstileToken = '' } = {}
+  { honeypotName, honeypotValue = '' } = {}
 ) {
   const payload = {
     firstName: values.firstName ?? '',
@@ -95,7 +95,6 @@ export async function submitFranchiseInquiry(
     message: values.message ?? '',
   }
   if (honeypotName) payload[honeypotName] = honeypotValue
-  payload.turnstileToken = turnstileToken
 
   let res
   try {
@@ -141,12 +140,11 @@ export async function submitFranchiseInquiry(
     })
   }
   if (res.status === 403) {
-    // The challenge did not verify. The widget has already been reset by the
-    // time this is shown, so trying again is worth a go.
+    // The form has no challenge any more, so there is nothing the visitor
+    // could fix: a plain message, not the server's wording.
     throw new SubmitError(
-      (payloadBack && payloadBack.message) ||
-        'That verification did not go through. Please try again.',
-      { code: 'captcha' }
+      'We could not accept that submission right now. Please try again later.',
+      { code: 'forbidden' }
     )
   }
   if (res.status === 503) {

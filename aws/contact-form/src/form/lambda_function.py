@@ -125,17 +125,25 @@ _ses = None
 _sqs = None
 
 
+# Fail fast and retry a little (the SDK default is a 60 s read timeout).
+# Same settings as the franchise form.
+_DDB_CONFIG = Config(connect_timeout=1, read_timeout=2, tcp_keepalive=True,
+                     retries={"mode": "standard", "total_max_attempts": 3})
+_SES_CONFIG = Config(connect_timeout=2, read_timeout=4, tcp_keepalive=True,
+                     retries={"mode": "standard", "total_max_attempts": 2})
+
+
 def _dynamodb():
     global _ddb
     if _ddb is None:
-        _ddb = boto3.client("dynamodb", region_name=AWS_REGION)
+        _ddb = boto3.client("dynamodb", region_name=AWS_REGION, config=_DDB_CONFIG)
     return _ddb
 
 
 def _sesclient():
     global _ses
     if _ses is None:
-        _ses = boto3.client("ses", region_name=AWS_REGION)
+        _ses = boto3.client("ses", region_name=AWS_REGION, config=_SES_CONFIG)
     return _ses
 
 
@@ -147,7 +155,7 @@ def _sqsclient():
         _sqs = boto3.client(
             "sqs",
             region_name=AWS_REGION,
-            config=Config(connect_timeout=2, read_timeout=3, retries={"max_attempts": 1}),
+            config=Config(connect_timeout=2, read_timeout=3, retries={"total_max_attempts": 1}),
         )
     return _sqs
 
@@ -641,3 +649,17 @@ def lambda_handler(event, context):
     # Nothing about the person is logged.
     LOG.info(json.dumps({"event": "sent", "ip": ip_hash[:12], "had_source_ip": ip is not None}))
     return _response(200, {"ok": True})
+
+
+def _warm():
+    """Build the clients while the function starts, not in the first request."""
+    try:
+        _dynamodb()
+        _sesclient()
+        if SUBMISSIONS_QUEUE_URL:
+            _sqsclient()
+    except Exception:  # noqa: BLE001 - left for the request to hit and report
+        pass
+
+
+_warm()

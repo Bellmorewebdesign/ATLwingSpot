@@ -75,9 +75,10 @@ Commit the updated root files to deploy.
 
 The franchising form is the one form on the site that actually sends something.
 It posts to an API Gateway endpoint in front of a Lambda, which validates the
-submission, verifies a Cloudflare Turnstile token, rate limits it in DynamoDB
-and emails it on with SES. The handler,
-its tests and an idempotent setup script live in
+submission, checks a honeypot, rate limits it in DynamoDB and emails it with SES to
+the address in `FRANCHISE_RECIPIENT` (plus an optional BCC from
+`FRANCHISE_TEST_RECIPIENT`). There is no CAPTCHA. The handler, its tests, a
+code-only deploy script and an idempotent setup script live in
 [`aws/franchise-form/`](aws/franchise-form/README.md).
 
 The contact form posts the same way, to `POST /contact` on the same API, handled by
@@ -89,7 +90,7 @@ AWS setup live in [`aws/contact-form/`](aws/contact-form/README.md); the fronten
 not go live until that stack is deployed.
 
 Nothing secret is in the browser bundle: the only things the frontend knows are
-the public endpoint URL and the public Turnstile site key. The recipient address, the SES identity and the
+the public endpoint URL. The recipient addresses, the SES identity and the
 rate-limit key are all Lambda environment variables.
 
 ### Data and asset scripts

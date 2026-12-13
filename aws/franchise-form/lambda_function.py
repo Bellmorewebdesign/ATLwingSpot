@@ -21,9 +21,27 @@ conservative direction: a lost allowance is an inconvenience, a refunded one
 is a way to send unlimited mail by making the send fail. A caller who retries
 after a failure will be refused by the interval limit until it expires.
 
-Nothing here is a CAPTCHA and nothing here is a defence against a distributed
-sender: a botnet with many source addresses gets a fresh per-IP allowance for
-each of them, and only the global daily cap stands behind that.
+Nothing here is a CAPTCHA (Cloudflare Turnstile was removed at the client's
+request) and nothing here is a defence against a distributed sender: a botnet
+with many source addresses gets a fresh per-IP allowance for each of them, and
+only the per-email and global daily caps stand behind that. The honeypot, the
+validation and those caps are the protection.
+
+RECIPIENTS
+
+To: FRANCHISE_RECIPIENT (environment; franchise@atlwingspot.com in
+production). Required: if it is missing or not a single valid address the
+form fails closed with 503 and sends nothing. Optional BCC:
+FRANCHISE_TEST_RECIPIENT, one valid address; empty, absent or invalid means
+no BCC. Neither can be set from the request. Reply-To is the applicant.
+
+SPEED
+
+A submission makes no outside call besides AWS: one DynamoDB transaction, one
+SES send and (after the send) one SQS message. Clients are created when the
+function starts, reuse their connections, and have short timeouts with a
+small number of retries, so a stuck connection fails fast instead of holding
+the request for the SDK's default 60 seconds.
 """
 
 import hashlib
@@ -33,9 +51,6 @@ import logging
 import os
 import re
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 import uuid
 from datetime import datetime, timezone
 
@@ -67,6 +82,8 @@ def _int_env(name, default):
 SES_FROM = os.environ.get("SES_FROM", "").strip()
 SES_FROM_NAME = os.environ.get("SES_FROM_NAME", "ATL Wing Spot").strip()
 FRANCHISE_RECIPIENT = os.environ.get("FRANCHISE_RECIPIENT", "").strip()
+# Optional BCC on every franchise email, for testing. See _test_recipient.
+FRANCHISE_TEST_RECIPIENT = os.environ.get("FRANCHISE_TEST_RECIPIENT", "").strip()
 AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
 
 RATE_LIMIT_TABLE = os.environ.get("RATE_LIMIT_TABLE", "atl-franchise-form-ratelimit").strip()
@@ -86,22 +103,6 @@ MAX_BODY_BYTES = _int_env("MAX_BODY_BYTES", 16384)
 # means the archive step is skipped entirely, so this code is safe to deploy
 # before or without that stack.
 SUBMISSIONS_QUEUE_URL = os.environ.get("SUBMISSIONS_QUEUE_URL", "").strip()
-
-# --- Cloudflare Turnstile ---------------------------------------------------
-# The URL is hard-coded on purpose. Making it configurable would turn one
-# environment variable into a complete bypass of the check: point it at
-# something that always answers {"success": true} and the challenge is gone.
-TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
-TURNSTILE_SECRET = os.environ.get("TURNSTILE_SECRET", "")
-TURNSTILE_ACTION = os.environ.get("TURNSTILE_ACTION", "franchise").strip()
-TURNSTILE_TIMEOUT_SECONDS = _int_env("TURNSTILE_TIMEOUT_SECONDS", 5)
-# Comma separated so the production domain can be added alongside the Pages
-# host later. "*" is not accepted: an open hostname check is not a check.
-TURNSTILE_HOSTNAMES = tuple(
-    h.strip().lower()
-    for h in os.environ.get("TURNSTILE_HOSTNAMES", "bellmorewebdesign.github.io").split(",")
-    if h.strip() and h.strip() != "*"
-)
 
 SUBJECT = "New ATL Wing Spot Franchising Inquiry"
 
@@ -129,18 +130,28 @@ _ddb = None
 _ses = None
 _sqs = None
 
+# The SDK's defaults are a 60 s read timeout and legacy retries, so one stuck
+# connection could hold a submission for minutes. These fail fast and retry a
+# little ("standard" mode backs off and only retries transient errors). A
+# retried rate-limit transaction can only ever count a request twice, never
+# zero times, which is the safe direction.
+_DDB_CONFIG = Config(connect_timeout=1, read_timeout=2, tcp_keepalive=True,
+                     retries={"mode": "standard", "total_max_attempts": 3})
+_SES_CONFIG = Config(connect_timeout=2, read_timeout=4, tcp_keepalive=True,
+                     retries={"mode": "standard", "total_max_attempts": 2})
+
 
 def _dynamodb():
     global _ddb
     if _ddb is None:
-        _ddb = boto3.client("dynamodb", region_name=AWS_REGION)
+        _ddb = boto3.client("dynamodb", region_name=AWS_REGION, config=_DDB_CONFIG)
     return _ddb
 
 
 def _sesclient():
     global _ses
     if _ses is None:
-        _ses = boto3.client("ses", region_name=AWS_REGION)
+        _ses = boto3.client("ses", region_name=AWS_REGION, config=_SES_CONFIG)
     return _ses
 
 
@@ -152,7 +163,7 @@ def _sqsclient():
         _sqs = boto3.client(
             "sqs",
             region_name=AWS_REGION,
-            config=Config(connect_timeout=2, read_timeout=3, retries={"max_attempts": 1}),
+            config=Config(connect_timeout=2, read_timeout=3, retries={"total_max_attempts": 1}),
         )
     return _sqs
 
@@ -264,89 +275,6 @@ def _validate(data):
         errors["phone"] = "Enter a valid phone number"
 
     return cleaned, errors
-
-
-# --------------------------------------------------------------------------
-# Turnstile
-# --------------------------------------------------------------------------
-
-class TurnstileRejected(Exception):
-    """The token was missing, malformed, already spent, or for someone else."""
-
-
-class TurnstileUnavailable(Exception):
-    """We could not find out. Fail closed rather than guess."""
-
-
-def _post_form(url, fields, timeout):
-    """
-    Seam for the tests: they replace this, so everything above it — the
-    response parsing, the hostname and action checks, the failure mapping — is
-    exercised for real rather than mocked away.
-    """
-    data = urllib.parse.urlencode(fields).encode("utf-8")
-    request = urllib.request.Request(
-        url,
-        data=data,
-        headers={"content-type": "application/x-www-form-urlencoded"},
-        method="POST",
-    )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return response.read().decode("utf-8")
-
-
-def verify_turnstile(token):
-    """
-    Ask Cloudflare whether this token is good, and insist on three things:
-    it verified, it came from a host we serve, and it came from this form.
-
-    Checking the action matters as much as the success flag. Without it a token
-    minted by a widget on any other page of the site would be accepted here,
-    which turns a challenge anywhere into a pass everywhere.
-    """
-    if not isinstance(token, str) or not token.strip():
-        raise TurnstileRejected("missing")
-    # Cloudflare's tokens are bounded; anything longer is not one of theirs and
-    # is not worth a round trip.
-    if len(token) > 2048:
-        raise TurnstileRejected("malformed")
-
-    try:
-        raw = _post_form(
-            TURNSTILE_VERIFY_URL,
-            {"secret": TURNSTILE_SECRET, "response": token},
-            TURNSTILE_TIMEOUT_SECONDS,
-        )
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
-        # Cloudflare down, DNS gone, or a Lambda in a VPC with no route out.
-        # We do not know whether this person is real, so nothing is sent.
-        LOG.error("turnstile verification unreachable: %s", type(exc).__name__)
-        raise TurnstileUnavailable(type(exc).__name__)
-
-    try:
-        result = json.loads(raw)
-    except (ValueError, TypeError):
-        LOG.error("turnstile returned something that was not JSON")
-        raise TurnstileUnavailable("bad_response")
-    if not isinstance(result, dict):
-        raise TurnstileUnavailable("bad_response")
-
-    if not result.get("success"):
-        # Safe to log: these are Cloudflare's own codes, not the token. They
-        # are how you tell an expired token from a wrong secret.
-        codes = result.get("error-codes") or []
-        LOG.info(json.dumps({"event": "turnstile_failed", "codes": codes[:4]}))
-        raise TurnstileRejected("unsuccessful")
-
-    hostname = str(result.get("hostname", "")).lower()
-    if hostname not in TURNSTILE_HOSTNAMES:
-        LOG.info(json.dumps({"event": "turnstile_wrong_hostname"}))
-        raise TurnstileRejected("hostname")
-
-    action = str(result.get("action", ""))
-    if action != TURNSTILE_ACTION:
-        LOG.info(json.dumps({"event": "turnstile_wrong_action"}))
-        raise TurnstileRejected("action")
 
 
 # --------------------------------------------------------------------------
@@ -573,11 +501,29 @@ def _body_text(c):
     )
 
 
+def _test_recipient():
+    """The optional BCC address, or None. One plain address or nothing."""
+    addr = FRANCHISE_TEST_RECIPIENT
+    if not addr:
+        return None
+    if not EMAIL_RE.match(addr):
+        # Includes lists ("a@x.com,b@y.com"): the comma fails the pattern.
+        LOG.warning(json.dumps({"event": "test_recipient_ignored", "reason": "invalid"}))
+        return None
+    if addr.lower() == FRANCHISE_RECIPIENT.lower():
+        return None
+    return addr
+
+
 def _send_email(cleaned):
     source = f"{SES_FROM_NAME} <{SES_FROM}>" if SES_FROM_NAME else SES_FROM
+    destination = {"ToAddresses": [FRANCHISE_RECIPIENT]}
+    bcc = _test_recipient()
+    if bcc:
+        destination["BccAddresses"] = [bcc]
     return _sesclient().send_email(
         Source=source,
-        Destination={"ToAddresses": [FRANCHISE_RECIPIENT]},
+        Destination=destination,
         # The applicant address has already been through EMAIL_RE, which
         # rejects whitespace, so it cannot carry a second header in here.
         ReplyToAddresses=[cleaned["email"]],
@@ -630,13 +576,9 @@ def lambda_handler(event, context):
     if not SES_FROM or not FRANCHISE_RECIPIENT:
         LOG.error("misconfigured: SES_FROM or FRANCHISE_RECIPIENT is empty")
         return _error(503, "unavailable", "The form is temporarily unavailable.")
-    if not TURNSTILE_SECRET:
-        # Running without the challenge would be worse than being down: the
-        # form would look protected and not be.
-        LOG.error("misconfigured: TURNSTILE_SECRET is empty")
-        return _error(503, "unavailable", "The form is temporarily unavailable.")
-    if not TURNSTILE_HOSTNAMES:
-        LOG.error("misconfigured: TURNSTILE_HOSTNAMES is empty or only '*'")
+    if not EMAIL_RE.match(FRANCHISE_RECIPIENT):
+        # A list, a display name or a typo: refuse rather than guess.
+        LOG.error("misconfigured: FRANCHISE_RECIPIENT is not a single valid address")
         return _error(503, "unavailable", "The form is temporarily unavailable.")
     if not RATE_LIMIT_SECRET:
         # Without the key the identifiers would be plain hashes of addresses.
@@ -682,32 +624,6 @@ def lambda_handler(event, context):
     ip = _source_ip(event)
     ip_hash = _ip_hash(ip)
 
-    # Before the quota, deliberately. A token that has quietly expired while
-    # someone filled the form is common and is not their fault; charging them
-    # a submission slot for it would then lock them out behind the interval
-    # limit as well. Keeping it ahead also means the daily allowance is only
-    # ever spent on traffic that has already proved itself, so a bot cannot
-    # exhaust the global cap for everyone else.
-    try:
-        verify_turnstile(data.get("turnstileToken"))
-    except TurnstileRejected as rejected:
-        LOG.info(json.dumps({
-            "event": "turnstile_rejected",
-            "reason": str(rejected),
-            "ip": ip_hash[:12],
-        }))
-        return _error(
-            403,
-            "captcha_failed",
-            "That verification did not go through. Please try again.",
-        )
-    except TurnstileUnavailable:
-        return _error(
-            503,
-            "unavailable",
-            "The form is temporarily unavailable. Please try again shortly.",
-        )
-
     try:
         acquire_quota(ip_hash, email_hash=_email_hash(cleaned["email"]))
     except RateLimited as limited:
@@ -748,3 +664,21 @@ def lambda_handler(event, context):
     # address.
     LOG.info(json.dumps({"event": "sent", "ip": ip_hash[:12], "had_source_ip": ip is not None}))
     return _response(200, {"ok": True})
+
+
+def _warm():
+    """
+    Build the clients while the function starts (Lambda gives that phase full
+    CPU) instead of during the first visitor's request. Best effort: any
+    problem here is left for the request to hit and report properly.
+    """
+    try:
+        _dynamodb()
+        _sesclient()
+        if SUBMISSIONS_QUEUE_URL:
+            _sqsclient()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+_warm()

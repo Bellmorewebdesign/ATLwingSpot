@@ -11,6 +11,9 @@
 #   ./setup.sh                  # everything, including deploying the handler
 #   ./setup.sh --skip-code      # infrastructure only, leave the code alone
 #
+# To ship a new handler and change NOTHING else (no env, IAM, CORS or
+# throttling writes), use ./deploy-code.sh instead. That is the routine path.
+#
 # Needs: awscli v2, python3, zip, and credentials that can administer these
 # resources. Nothing is written to disk that contains a secret.
 
@@ -22,9 +25,8 @@ API_ID="${API_ID:-jva4k2azf7}"
 TABLE="${RATE_LIMIT_TABLE:-atl-franchise-form-ratelimit}"
 POLICY_NAME="atl-franchise-form-ratelimit"
 ALLOWED_ORIGIN="${ALLOWED_ORIGIN:-https://bellmorewebdesign.github.io}"
-TURNSTILE_HOSTNAMES="${TURNSTILE_HOSTNAMES:-bellmorewebdesign.github.io}"
-# The handler allows 5s for the call to Cloudflare, so the function itself
-# needs more than AWS's 3s default or the invocation dies mid-verification.
+# The handler's worst case is a few seconds of DynamoDB and SES calls with
+# bounded retries; AWS's 3s default is too tight for a cold start plus that.
 MIN_LAMBDA_TIMEOUT="${MIN_LAMBDA_TIMEOUT:-15}"
 
 # Best-effort API-level throttling. Not the real limiter; see README.
@@ -129,21 +131,20 @@ QUEUE_URL="${SUBMISSIONS_QUEUE_URL:-$(aws cloudformation describe-stacks \
   --output text 2>/dev/null || true)}"
 [[ "$QUEUE_URL" == "None" ]] && QUEUE_URL=""
 
-MERGED="$(python3 - "$CURRENT_ENV" "$TABLE" "$NEW_SECRET" "$TURNSTILE_HOSTNAMES" "$QUEUE_URL" <<'PY'
-import json, sys
+MERGED="$(python3 - "$CURRENT_ENV" "$TABLE" "$NEW_SECRET" "$QUEUE_URL" <<'PY'
+import json, re, sys
 current = json.loads(sys.argv[1]) if sys.argv[1] not in ("", "None", "null") else {}
-table, generated, hostnames, queue_url = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+table, generated, queue_url = sys.argv[2], sys.argv[3], sys.argv[4]
 
 # Existing values win: this must never clobber SES_FROM, FRANCHISE_RECIPIENT,
-# or a RATE_LIMIT_SECRET that is already in place and already has live
-# buckets hanging off it.
+# FRANCHISE_TEST_RECIPIENT, or a RATE_LIMIT_SECRET that is already in place
+# and already has live buckets hanging off it.
+#
+# FRANCHISE_RECIPIENT and FRANCHISE_TEST_RECIPIENT are deliberately absent
+# from the defaults: they are set by hand in production and no default here
+# could be right. Leftover TURNSTILE_* variables are carried over untouched;
+# the handler no longer reads them.
 defaults = {
-    # TURNSTILE_SECRET is deliberately absent. It is already set, and inventing
-    # a placeholder for it would replace a working secret with a broken one on
-    # any environment where the read came back empty.
-    "TURNSTILE_HOSTNAMES": hostnames,
-    "TURNSTILE_ACTION": "franchise",
-    "TURNSTILE_TIMEOUT_SECONDS": "5",
     "RATE_LIMIT_TABLE": table,
     "RATE_LIMIT_SECRET": generated,
     "MIN_INTERVAL_SECONDS": "60",
@@ -156,13 +157,26 @@ defaults = {
 }
 if queue_url:
     defaults["SUBMISSIONS_QUEUE_URL"] = queue_url
-added =[k for k, v in defaults.items() if not current.get(k)]
+added = [k for k, v in defaults.items() if not current.get(k)]
 merged = dict(defaults)
-merged.update({k: v for k, v in current.items() if v not in (None, "")})
+# Every existing key is kept, including ones with an empty value (an empty
+# FRANCHISE_TEST_RECIPIENT means "no BCC" and must survive). Only a key that
+# has a default AND is currently empty takes the default.
+for k, v in current.items():
+    if v is None or (v == "" and k in defaults):
+        continue
+    merged[k] = v
+lost = sorted(set(current) - set(merged))
+assert not lost, f"refusing to drop existing variables: {lost}"
+email = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+recipient = current.get("FRANCHISE_RECIPIENT", "")
 print(json.dumps({
     "vars": merged,
     "added": added,
-    "has_turnstile_secret": bool(current.get("TURNSTILE_SECRET")),
+    "recipient": recipient,
+    "recipient_ok": bool(email.match(recipient.strip())),
+    "bcc": current.get("FRANCHISE_TEST_RECIPIENT", ""),
+    "has_ses_from": bool(current.get("SES_FROM")),
 }))
 PY
 )"
@@ -180,15 +194,17 @@ else
   ok "submissions archive: off (no ${ARCHIVE_STACK} stack found; the form only emails)"
 fi
 
-HAS_TS="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["has_turnstile_secret"])' "$MERGED")"
-if [[ "$HAS_TS" == "True" ]]; then
-  ok "TURNSTILE_SECRET already present, left untouched"
+field() { python3 -c 'import json,sys; print(json.loads(sys.argv[1])[sys.argv[2]])' "$MERGED" "$1"; }
+if [[ "$(field recipient_ok)" == "True" ]]; then
+  ok "FRANCHISE_RECIPIENT: $(field recipient) (left untouched)"
 else
-  printf '    \033[31m!! TURNSTILE_SECRET is NOT set on this function.\033[0m\n'
-  ok "   The handler fails closed without it: the form will return 503 and"
-  ok "   send nothing. Set it from the Cloudflare dashboard, then re-run:"
-  ok "   aws lambda update-function-configuration --function-name ${FUNCTION} \\"
-  ok "     --region ${REGION} --environment ... (merge, do not replace)"
+  printf '    \033[31m!! FRANCHISE_RECIPIENT is missing or not an email address.\033[0m\n'
+  ok "   The handler fails closed without it: the form returns 503 and sends nothing."
+fi
+BCC="$(field bcc)"
+ok "FRANCHISE_TEST_RECIPIENT (BCC): ${BCC:-(none)} (left untouched)"
+if [[ "$(field has_ses_from)" != "True" ]]; then
+  printf '    \033[31m!! SES_FROM is not set on this function.\033[0m\n'
 fi
 
 # ----------------------------------------------------------- function timeout
@@ -201,7 +217,7 @@ else
   aws lambda update-function-configuration --function-name "$FUNCTION" --region "$REGION" \
     --timeout "$MIN_LAMBDA_TIMEOUT" >/dev/null
   aws lambda wait function-updated-v2 --function-name "$FUNCTION" --region "$REGION"
-  ok "raised ${CUR_TIMEOUT}s -> ${MIN_LAMBDA_TIMEOUT}s, so the call to Cloudflare has room"
+  ok "raised ${CUR_TIMEOUT}s -> ${MIN_LAMBDA_TIMEOUT}s"
 fi
 
 # ------------------------------------------------------------- function code

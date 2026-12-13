@@ -29,7 +29,7 @@ plan only.
 
 ```
 browser ─▶ API Gateway ─▶ atl-franchise-form  (existing Lambda)
-                              │ 1. validate, Turnstile, rate limit   (unchanged)
+                              │ 1. validate, honeypot, rate limit    (unchanged)
                               │ 2. SES email                         (unchanged)
                               │ 3. NEW: enqueue a copy               (failure is logged, never surfaced)
                               ▼
@@ -207,7 +207,7 @@ while the dashboard is built.
   the API (the `by-created` index already supports date order).
 
 **Form (`aws/franchise-form`)**
-- Already had: Cloudflare Turnstile, a honeypot, field and size validation,
+- Already had: a honeypot (Cloudflare Turnstile was removed in Dec 2026), field and size validation,
   1 per minute / 3 per hour / 10 per day per IP, 50 per day overall, API
   Gateway throttling, and fail-closed behaviour.
 - Added: at most 3 submissions per email address per day across every IP

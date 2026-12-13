@@ -1,8 +1,10 @@
 # Franchising form backend
 
 The franchising form on `/#/franchise` posts to an HTTP API in front of a
-Lambda, which validates the submission, verifies a Cloudflare Turnstile token,
-takes rate-limit quota in DynamoDB and sends the enquiry on through SES.
+Lambda, which validates the submission, takes rate-limit quota in DynamoDB and
+sends the enquiry on through SES. There is no CAPTCHA: Cloudflare Turnstile
+was removed in December 2026, and the handler makes no network call outside
+AWS.
 
 ```
 browser  ──POST JSON──▶  API Gateway HTTP API (jva4k2azf7)
@@ -12,12 +14,11 @@ browser  ──POST JSON──▶  API Gateway HTTP API (jva4k2azf7)
                          Lambda atl-franchise-form
                          lambda_function.lambda_handler
                               │
-                              ├──▶ Cloudflare  /turnstile/v0/siteverify
-                              │                (before any quota is spent)
                               ├──▶ DynamoDB  atl-franchise-form-ratelimit
                               │                (conditional TransactWriteItems)
-                              ├──▶ SES  forms@bellmorewebdesign.com
-                              │         → FRANCHISE_RECIPIENT
+                              ├──▶ SES  To  FRANCHISE_RECIPIENT
+                              │         Bcc FRANCHISE_TEST_RECIPIENT (optional)
+                              │         Reply-To the applicant
                               └──▶ SQS  atl-franchise-submissions  (optional)
                                         → archive for the dashboard,
                                           see ../franchise-dashboard
@@ -28,33 +29,57 @@ one after it:
 
 ```
 method → size → JSON → honeypot → field validation
-   → Turnstile (network)  → rate-limit quota (durable)  → SES
+   → rate-limit quota (durable)  → SES
    → archive copy (only after SES succeeds; cannot fail the request)
 ```
 
-Nothing reaches Cloudflare that has not already passed local validation, and
-nothing reaches the quota that has not already proved it is a person.
+Nothing reaches the quota that has not already passed local validation and
+the honeypot.
 
 | File | What it is |
 | --- | --- |
 | `lambda_function.py` | The whole handler. This is the file to deploy. |
-| `setup.sh` | Idempotent setup for everything around it. |
-| `tests/test_lambda_function.py` | 94 tests. No AWS, no network. |
+| `deploy-code.sh` | **Routine deploys.** Backs up the live code, uploads the new handler, changes nothing else, verifies the environment is identical. |
+| `setup.sh` | Idempotent first-time setup for everything around it (table, IAM, env defaults, CORS, throttling). |
+| `tests/test_lambda_function.py` | 93 tests. No AWS, no network. |
 | `tests/fakes.py` | DynamoDB and SES doubles. The DynamoDB one evaluates the real conditions under a lock, so the concurrency tests mean something. |
 
 ---
 
 ## Deploying
 
+### Routine: new code only
+
 ```bash
 cd aws/franchise-form
+./deploy-code.sh --dry-run   # back up + preflight, deploy nothing
+./deploy-code.sh             # back up, deploy, verify
+```
+
+The only AWS write is `lambda update-function-code`, which cannot change the
+function's environment, role, timeout or anything else. Before deploying it
+downloads the live code to `~/atl-lambda-backups/atl-franchise-form-<time>/live-code.zip`
+(so a change made by hand in the console can be restored exactly), saves the
+environment there with mode 0600, and refuses to continue unless
+`FRANCHISE_RECIPIENT` is a valid address and `SES_FROM` and
+`RATE_LIMIT_SECRET` are set. Afterwards it checks the environment is
+identical to the snapshot and prints the rollback command. Needs `awscli` v2,
+`python3`, `zip` and `curl`.
+
+### First-time setup, or infrastructure changes
+
+```bash
 ./setup.sh                 # infrastructure + deploy the handler
 ./setup.sh --skip-code     # infrastructure only
 ```
 
-Needs `awscli` v2, `python3`, `zip`, and credentials that can administer the
-Lambda, the API, DynamoDB and IAM. Run it again any time; every step checks
-the current state first.
+Needs credentials that can administer the Lambda, the API, DynamoDB and IAM.
+Run it again any time; every step checks the current state first. It merges
+environment variables with **existing values winning**, keeps every existing
+key (an empty `FRANCHISE_TEST_RECIPIENT` included), and never sets
+`FRANCHISE_RECIPIENT` or `FRANCHISE_TEST_RECIPIENT` itself. Note that it also
+rewrites the API's CORS and stage throttling, which the `/contact` route
+shares, so prefer `deploy-code.sh` when only the code has changed.
 
 ### What it does, as individual commands
 
@@ -92,7 +117,7 @@ aws iam put-role-policy --role-name $ROLE \
 aws lambda get-function-configuration --function-name $FUNCTION \
   --region $REGION --query 'Environment.Variables'
 aws lambda update-function-configuration --function-name $FUNCTION --region $REGION \
-  --environment 'Variables={SES_FROM=...,FRANCHISE_RECIPIENT=...,SES_FROM_NAME=ATL Wing Spot,RATE_LIMIT_TABLE=atl-franchise-form-ratelimit,RATE_LIMIT_SECRET=<64 hex chars>,MIN_INTERVAL_SECONDS=60,PER_IP_HOURLY_LIMIT=3,PER_IP_DAILY_LIMIT=10,GLOBAL_DAILY_LIMIT=50,MAX_BODY_BYTES=16384}'
+  --environment 'Variables={SES_FROM=...,FRANCHISE_RECIPIENT=...,FRANCHISE_TEST_RECIPIENT=...,SES_FROM_NAME=ATL Wing Spot,RATE_LIMIT_TABLE=atl-franchise-form-ratelimit,RATE_LIMIT_SECRET=<64 hex chars>,MIN_INTERVAL_SECONDS=60,PER_IP_HOURLY_LIMIT=3,PER_IP_DAILY_LIMIT=10,GLOBAL_DAILY_LIMIT=50,MAX_BODY_BYTES=16384}'
 
 # 5. the code
 zip -j function.zip lambda_function.py
@@ -119,13 +144,10 @@ Existing values are preserved by `setup.sh`; it only fills in what is missing.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `TURNSTILE_SECRET` | — | Required. Cloudflare's secret key. **Already set on the function; never in this repo.** |
-| `TURNSTILE_HOSTNAMES` | `bellmorewebdesign.github.io` | Comma separated. `*` is rejected. |
-| `TURNSTILE_ACTION` | `franchise` | Must match the widget's `action`. |
-| `TURNSTILE_TIMEOUT_SECONDS` | `5` | Network timeout for the verify call. |
 | `SES_FROM` | — | Required. Verified sender. |
 | `SES_FROM_NAME` | `ATL Wing Spot` | Display name on the From header. |
-| `FRANCHISE_RECIPIENT` | — | Required. Where enquiries go. Read **only** from here, never from the request. |
+| `FRANCHISE_RECIPIENT` | — | Required. The To address (production: `franchise@atlwingspot.com`). Read **only** from here, never from the request or the code. An invalid value gives 503. |
+| `FRANCHISE_TEST_RECIPIENT` | — | Optional. Added as **Bcc**. Empty or unset means no Bcc; an invalid address is ignored (logged as `test_recipient_ignored`); the same address as the To is not added twice. Clear it to stop the copy, no code change needed. |
 | `RATE_LIMIT_SECRET` | — | Required. HMAC key for the IP identifiers. |
 | `RATE_LIMIT_TABLE` | `atl-franchise-form-ratelimit` | |
 | `MIN_INTERVAL_SECONDS` | `60` | Minimum gap between accepted submissions from one IP. |
@@ -136,66 +158,25 @@ Existing values are preserved by `setup.sh`; it only fills in what is missing.
 | `MAX_BODY_BYTES` | `16384` | Request bodies above this are refused unparsed. |
 | `SUBMISSIONS_QUEUE_URL` | — | Optional. Queue of the submissions archive. Unset means no archive copy. `setup.sh` fills it from the `atl-franchise-archive` stack if that exists. |
 
-Missing `TURNSTILE_SECRET`, `RATE_LIMIT_SECRET`, `SES_FROM` or
-`FRANCHISE_RECIPIENT` makes the form return 503 rather than run without the
-control. That is deliberate: a form that looks protected and is not is worse
-than one that is briefly down.
+Missing `RATE_LIMIT_SECRET`, `SES_FROM` or `FRANCHISE_RECIPIENT` makes the
+form return 503 rather than run without the control. That is deliberate: a
+form that looks protected and is not is worse than one that is briefly down.
 
-`setup.sh` never writes `TURNSTILE_SECRET`. It checks whether one is present
-and says so loudly if not, because inventing a placeholder would replace a
-working secret with a broken one.
+Leftover `TURNSTILE_*` variables on the function are harmless: the handler no
+longer reads them. Neither script removes them; delete them by hand whenever
+convenient.
 
-The function's timeout must exceed `TURNSTILE_TIMEOUT_SECONDS`. AWS defaults
-new functions to 3 seconds, which is less than the 5 the verify call is
-allowed, so `setup.sh` raises it to 15 if it is lower.
+`setup.sh` raises the function timeout to 15 seconds if it is lower. The
+handler's own worst case is bounded well inside that: DynamoDB has a 1s
+connect / 2s read timeout and at most 3 attempts, SES 2s / 4s and at most 2.
 
----
+### Speed
 
-## Turnstile
-
-The widget is Managed, rendered explicitly so it survives React mounting and
-unmounting, with `action: "franchise"`. Its token rides in the JSON as
-`turnstileToken`.
-
-The handler requires three things of Cloudflare's answer, not one:
-
-- `success` is true,
-- `hostname` is in `TURNSTILE_HOSTNAMES`,
-- `action` equals `TURNSTILE_ACTION`.
-
-Checking the action matters as much as the success flag. Without it, a token
-minted by a widget on any other page — or any other site of yours sharing the
-site key — would be accepted here, which turns a challenge anywhere into a
-pass everywhere.
-
-**The verify URL is hard-coded.** It is the one piece of this that is not
-configurable, because an environment variable pointing at something that
-always answers `{"success": true}` would be a complete bypass in one setting.
-There is a test asserting it cannot be overridden. For the same reason there
-are no test keys, no debug flag and no "skip verification" switch anywhere in
-the handler: the only Turnstile keys in the repository are the public site
-key in `app/src/data/site.js` and a fake secret inside the test fixtures.
-
-**Tokens are single use.** Cloudflare refuses one that has already been
-redeemed, with `timeout-or-duplicate`. The form therefore resets the widget
-after *every* attempt, successful or not, so a retry always carries a fresh
-token.
-
-**Verification runs before the rate limiter**, which is a deliberate choice in
-both directions. A token can quietly expire while someone fills in a long
-form; charging them a submission slot for that would then lock them out behind
-the 60-second interval too. And because quota is only ever spent on traffic
-that has already verified, bot traffic cannot drain the global daily cap that
-real people need.
-
-**If Cloudflare cannot be reached, nothing is sent.** A timeout, a DNS
-failure, a 5xx or a garbled response all produce 503. Note that a Lambda
-placed inside a VPC without a NAT gateway has no route to the internet, and
-this would fail every time; this function is not in a VPC and should stay that
-way.
-
-Cloudflare's `error-codes` are logged because they are how you tell an expired
-token from a wrong secret. The token itself and the secret never are.
+Clients are created at import, so the cold start pays for them once and warm
+invocations reuse their connections (TCP keep-alive on). With Turnstile gone
+there is no call outside AWS, which removed the slowest and least predictable
+step. A submission is one DynamoDB transaction, one SES call and, if the
+archive is on, one SQS send with no retries.
 
 ---
 
@@ -259,7 +240,6 @@ routinely runs hours late and that is fine.
 | --- | --- | --- |
 | 200 | Accepted and handed to SES | Also returned for a tripped honeypot, which sends nothing. |
 | 400 | Bad JSON, missing/invalid/oversized field | Carries a `fields` map the form renders inline. |
-| 403 | Turnstile missing, invalid, expired or reused | No email, no SES call, no quota spent. |
 | 405 | Not a POST | |
 | 413 | Body over `MAX_BODY_BYTES` | Refused before parsing. |
 | 429 | A rate limit was hit | Carries `Retry-After`. No email, no SES call. |
@@ -303,7 +283,7 @@ python3 -m venv .venv && .venv/bin/pip install boto3 pytest
 cd tests && ../.venv/bin/python -m pytest -q
 ```
 
-94 tests, no AWS and no network. They cover the happy path and the exact email
+93 tests, no AWS and no network. They cover the happy path and the exact email
 format, every validation rejection, the honeypot, each of the five limits (including per email address),
 window resets across hour and day boundaries, missing and spoofed source IPs,
 concurrency at the per-IP and global caps (20 and 25 threads racing for 3 and 5
@@ -313,17 +293,13 @@ the response are identical whether the queue is unset, working or failing, that
 nothing is archived unless the email went out, and that the archive worker
 accepts exactly what the form queues.
 
-For Turnstile specifically: a valid verification; `success: false` for each of
-Cloudflare's failure codes; a token from the wrong hostname; a token from the
-wrong action; a missing, blank, non-string or absurdly long token; four kinds
-of network failure; a non-JSON response; a missing secret; `*` as a hostname
-list; that the verify URL cannot be overridden by an environment variable;
-that verification happens before any quota is taken; that the honeypot and
-field validation short-circuit before Cloudflare is called at all; and that
-neither the token nor the secret appears in any log line.
-
-Only the HTTPS transport is faked. The response parsing, the hostname and
-action checks and the failure mapping all run for real.
+Recipients: the To comes only from `FRANCHISE_RECIPIENT`; the Bcc only from
+`FRANCHISE_TEST_RECIPIENT` and is trimmed, ignored when invalid, empty or the
+same as the To; the request cannot set either; an invalid recipient is a 503
+before any quota is taken; and `contactus@` appears nowhere in the handler.
+Turnstile removal: no token is needed, a leftover `turnstileToken` of any type
+is ignored, leftover `TURNSTILE_*` variables change nothing, and the source
+contains no HTTP client at all.
 
 ---
 
@@ -331,6 +307,8 @@ action checks and the failure mapping all run for real.
 
 - No AWS credentials anywhere in this repository or in the browser bundle. The
   only thing the frontend knows is the public endpoint URL.
+- Spam protection is the honeypot, field validation, the body size cap and the
+  rate limits; there is no CAPTCHA. If abuse appears, lower the limits first.
 - The recipient address is never in browser code and is never read from the
   request. A submission containing `FRANCHISE_RECIPIENT` or `to` is ignored;
   there is a test for it.

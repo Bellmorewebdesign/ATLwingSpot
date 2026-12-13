@@ -16,7 +16,6 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-import urllib.error
 
 from botocore.exceptions import ClientError, EndpointConnectionError
 
@@ -39,39 +38,11 @@ ENV = {
     "PER_IP_DAILY_LIMIT": "10",
     "GLOBAL_DAILY_LIMIT": "50",
     "AWS_REGION": "us-east-1",
-    # Never the real one. The production secret lives only in the Lambda's
-    # environment and is not in this repository.
-    "TURNSTILE_SECRET": "test-turnstile-secret",
-    "TURNSTILE_HOSTNAMES": "bellmorewebdesign.github.io",
-    "TURNSTILE_ACTION": "franchise",
+    # Off unless a test turns it on.
+    "FRANCHISE_TEST_RECIPIENT": "",
+    "SUBMISSIONS_QUEUE_URL": "",
 }
-
-
-class FakeVerify:
-    """
-    Stands in for the HTTPS call to Cloudflare. Only the transport is faked:
-    the handler's own parsing, hostname check, action check and failure
-    mapping all run for real against whatever this returns.
-    """
-
-    def __init__(self, payload=None, raise_with=None, raw=None):
-        self.payload = payload if payload is not None else {
-            "success": True,
-            "hostname": "bellmorewebdesign.github.io",
-            "action": "franchise",
-            "challenge_ts": "2026-10-10T12:00:00Z",
-        }
-        self.raise_with = raise_with
-        self.raw = raw
-        self.calls = []
-
-    def __call__(self, url, fields, timeout):
-        self.calls.append({"url": url, "fields": fields, "timeout": timeout})
-        if self.raise_with is not None:
-            raise self.raise_with
-        if self.raw is not None:
-            return self.raw
-        return json.dumps(self.payload)
+TEST_BCC = "bcc-tester@example.com"
 
 
 @pytest.fixture
@@ -84,7 +55,6 @@ def mod(monkeypatch):
     lambda_function._ddb = FakeDynamoDB()
     lambda_function._ses = FakeSES()
     lambda_function._sqs = FakeSQS()
-    lambda_function._post_form = FakeVerify()
     return lambda_function
 
 
@@ -97,10 +67,7 @@ def event(body=None, ip="203.0.113.10", method="POST", raw=None):
     return {"requestContext": {"http": http}, "body": raw}
 
 
-TOKEN = "a-token-from-the-widget"
-
 GOOD = {
-    "turnstileToken": TOKEN,
     "firstName": "Dana",
     "lastName": "Okafor",
     "email": "dana@example.com",
@@ -411,7 +378,6 @@ def test_missing_rate_limit_secret_fails_closed(monkeypatch):
     importlib.reload(lambda_function)
     lambda_function._ddb = FakeDynamoDB()
     lambda_function._ses = FakeSES()
-    lambda_function._post_form = FakeVerify()
     resp = lambda_function.lambda_handler(event(GOOD), None)
     assert resp["statusCode"] == 503
     assert lambda_function._ses.sent == []
@@ -425,7 +391,6 @@ def test_missing_recipient_fails_closed(monkeypatch):
     importlib.reload(lambda_function)
     lambda_function._ddb = FakeDynamoDB()
     lambda_function._ses = FakeSES()
-    lambda_function._post_form = FakeVerify()
     assert lambda_function.lambda_handler(event(GOOD), None)["statusCode"] == 503
 
 
@@ -452,8 +417,7 @@ def test_personal_details_are_never_logged(mod, caplog):
     mod.lambda_handler(event(dict(GOOD, email="nope")), None)
     logged = "\n".join(r.getMessage() for r in caplog.records)
     for secret in ["Dana", "Okafor", "dana@example.com", "516-555-0142",
-                   "Interested in two units", "203.0.113.10",
-                   TOKEN, "test-turnstile-secret"]:
+                   "Interested in two units", "203.0.113.10"]:
         assert secret not in logged
 
 
@@ -463,183 +427,144 @@ def test_ip_hash_is_not_reversible_without_the_secret(mod):
     assert mod._ip_hash("203.0.113.10") != plain
 
 
-# ------------------------------------------------------------------ turnstile
+# ------------------------------------------------- recipients and BCC
 
-def test_the_token_is_sent_to_cloudflare_with_the_secret(mod):
-    mod.lambda_handler(event(GOOD), None)
-    call = mod._post_form.calls[0]
-    assert call["url"] == "https://challenges.cloudflare.com/turnstile/v0/siteverify"
-    assert call["fields"]["response"] == TOKEN
-    assert call["fields"]["secret"] == "test-turnstile-secret"
-    assert call["timeout"] == mod.TURNSTILE_TIMEOUT_SECONDS
-
-
-def test_the_verify_url_is_not_configurable(mod, monkeypatch):
-    """An env-settable URL would be a one-variable bypass of the whole check."""
-    monkeypatch.setenv("TURNSTILE_VERIFY_URL", "https://example.net/always-true")
-    importlib.reload(mod)
-    assert mod.TURNSTILE_VERIFY_URL == "https://challenges.cloudflare.com/turnstile/v0/siteverify"
-
-
-@pytest.mark.parametrize("token", [None, "", "   ", 12345, [], {"a": 1}])
-def test_missing_or_non_string_token_is_refused(mod, token):
-    payload = dict(GOOD)
-    payload["turnstileToken"] = token
-    resp = mod.lambda_handler(event(payload), None)
-    assert resp["statusCode"] == 403
-    assert body_of(resp)["error"] == "captcha_failed"
-    assert mod._ses.sent == []
-    assert mod._ddb.calls == 0
-    assert mod._post_form.calls == []      # not worth a round trip
-
-
-def test_absent_token_field_is_refused(mod):
-    payload = {k: v for k, v in GOOD.items() if k != "turnstileToken"}
-    resp = mod.lambda_handler(event(payload), None)
-    assert resp["statusCode"] == 403
-    assert mod._ses.sent == []
-
-
-def test_absurdly_long_token_is_refused_without_a_round_trip(mod):
-    resp = mod.lambda_handler(event(dict(GOOD, turnstileToken="x" * 4096)), None)
-    assert resp["statusCode"] == 403
-    assert mod._post_form.calls == []
-    assert mod._ses.sent == []
-
-
-@pytest.mark.parametrize("codes", [
-    ["invalid-input-response"],      # not a real token
-    ["timeout-or-duplicate"],        # expired, or already redeemed
-    ["invalid-input-secret"],        # our secret is wrong
-    [],
-])
-def test_unsuccessful_verification_is_refused(mod, codes):
-    mod._post_form = FakeVerify({"success": False, "error-codes": codes})
-    resp = mod.lambda_handler(event(GOOD), None)
-    assert resp["statusCode"] == 403
-    assert body_of(resp)["error"] == "captcha_failed"
-    assert mod._ses.sent == []
-    assert mod._ddb.calls == 0
-
-
-def test_token_from_another_hostname_is_refused(mod):
-    mod._post_form = FakeVerify({
-        "success": True, "hostname": "evil.example.com", "action": "franchise",
-    })
-    resp = mod.lambda_handler(event(GOOD), None)
-    assert resp["statusCode"] == 403
-    assert mod._ses.sent == []
-
-
-def test_token_from_another_action_is_refused(mod):
-    """A token minted by a widget elsewhere on the site must not pass here."""
-    mod._post_form = FakeVerify({
-        "success": True, "hostname": "bellmorewebdesign.github.io", "action": "newsletter",
-    })
-    resp = mod.lambda_handler(event(GOOD), None)
-    assert resp["statusCode"] == 403
-    assert mod._ses.sent == []
-
-
-def test_hostname_match_ignores_case(mod):
-    mod._post_form = FakeVerify({
-        "success": True, "hostname": "BellmoreWebDesign.GitHub.IO", "action": "franchise",
-    })
-    assert mod.lambda_handler(event(GOOD), None)["statusCode"] == 200
-
-
-def test_a_second_hostname_can_be_allowed(mod, monkeypatch):
-    monkeypatch.setattr(mod, "TURNSTILE_HOSTNAMES",
-                        ("bellmorewebdesign.github.io", "atlwingspot.com"))
-    mod._post_form = FakeVerify({
-        "success": True, "hostname": "atlwingspot.com", "action": "franchise",
-    })
-    assert mod.lambda_handler(event(GOOD), None)["statusCode"] == 200
-
-
-def test_wildcard_hostname_is_not_accepted_as_configuration(monkeypatch):
-    for k, v in ENV.items():
+def load(monkeypatch, **env):
+    for k, v in {**ENV, **env}.items():
         monkeypatch.setenv(k, v)
-    monkeypatch.setenv("TURNSTILE_HOSTNAMES", "*")
     import lambda_function
     importlib.reload(lambda_function)
-    assert lambda_function.TURNSTILE_HOSTNAMES == ()
-    lambda_function._ddb, lambda_function._ses = FakeDynamoDB(), FakeSES()
-    lambda_function._post_form = FakeVerify()
-    resp = lambda_function.lambda_handler(event(GOOD), None)
-    assert resp["statusCode"] == 503            # fails closed, does not open up
-    assert lambda_function._ses.sent == []
+    lambda_function._ddb = FakeDynamoDB()
+    lambda_function._ses = FakeSES()
+    lambda_function._sqs = FakeSQS()
+    return lambda_function
 
 
-@pytest.mark.parametrize("failure", [
-    TimeoutError("timed out"),
-    urllib.error.URLError("no route to host"),
-    urllib.error.HTTPError("u", 500, "err", {}, None),
-    OSError("connection reset"),
-])
-def test_verification_unreachable_fails_closed(mod, failure):
-    mod._post_form = FakeVerify(raise_with=failure)
-    resp = mod.lambda_handler(event(GOOD), None)
+def test_to_is_franchise_recipient_from_the_environment(monkeypatch):
+    m = load(monkeypatch, FRANCHISE_RECIPIENT="franchise@atlwingspot.com")
+    assert m.lambda_handler(event(GOOD), None)["statusCode"] == 200
+    assert m._ses.sent[0]["Destination"] == {"ToAddresses": ["franchise@atlwingspot.com"]}
+
+
+def test_contactus_is_not_the_franchise_recipient(monkeypatch):
+    m = load(monkeypatch, FRANCHISE_RECIPIENT="franchise@atlwingspot.com")
+    m.lambda_handler(event(GOOD), None)
+    assert "contactus@atlwingspot.com" not in json.dumps(m._ses.sent[0]["Destination"])
+    src = open(os.path.join(os.path.dirname(HERE), "lambda_function.py")).read()
+    assert "contactus@" not in src, "no hard-coded contact address in the franchise handler"
+
+
+def test_test_recipient_gets_a_bcc(monkeypatch):
+    m = load(monkeypatch, FRANCHISE_TEST_RECIPIENT=TEST_BCC)
+    assert m.lambda_handler(event(GOOD), None)["statusCode"] == 200
+    assert len(m._ses.sent) == 1, "one email, not two"
+    sent = m._ses.sent[0]
+    assert sent["Destination"] == {"ToAddresses": ["franchise-inbox@example.com"], "BccAddresses": [TEST_BCC]}
+    assert sent["ReplyToAddresses"] == ["dana@example.com"]
+
+
+def test_test_recipient_is_trimmed(monkeypatch):
+    m = load(monkeypatch, FRANCHISE_TEST_RECIPIENT="  " + TEST_BCC + " ")
+    m.lambda_handler(event(GOOD), None)
+    assert m._ses.sent[0]["Destination"]["BccAddresses"] == [TEST_BCC]
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_empty_test_recipient_means_no_bcc(monkeypatch, value):
+    m = load(monkeypatch, FRANCHISE_TEST_RECIPIENT=value)
+    m.lambda_handler(event(GOOD), None)
+    assert m._ses.sent[0]["Destination"] == {"ToAddresses": ["franchise-inbox@example.com"]}
+
+
+def test_absent_test_recipient_means_no_bcc(monkeypatch):
+    load(monkeypatch)
+    monkeypatch.delenv("FRANCHISE_TEST_RECIPIENT", raising=False)
+    import lambda_function as m
+    importlib.reload(m)
+    m._ddb, m._ses, m._sqs = FakeDynamoDB(), FakeSES(), FakeSQS()
+    m.lambda_handler(event(GOOD), None)
+    assert m._ses.sent[0]["Destination"] == {"ToAddresses": ["franchise-inbox@example.com"]}
+
+
+@pytest.mark.parametrize("value", ["nope", "a@example.com,b@example.com", "a@example.com b@example.com",
+                                   "Someone <a@example.com>", "a@example.com\nBcc: c@example.com"])
+def test_invalid_test_recipient_is_ignored_not_sent_to(monkeypatch, value):
+    m = load(monkeypatch, FRANCHISE_TEST_RECIPIENT=value)
+    assert m.lambda_handler(event(GOOD), None)["statusCode"] == 200
+    assert m._ses.sent[0]["Destination"] == {"ToAddresses": ["franchise-inbox@example.com"]}
+
+
+def test_test_recipient_equal_to_the_recipient_is_not_duplicated(monkeypatch):
+    m = load(monkeypatch, FRANCHISE_TEST_RECIPIENT="Franchise-Inbox@example.com")
+    m.lambda_handler(event(GOOD), None)
+    assert m._ses.sent[0]["Destination"] == {"ToAddresses": ["franchise-inbox@example.com"]}
+
+
+def test_request_cannot_set_the_bcc(mod):
+    mod.lambda_handler(event(dict(GOOD, FRANCHISE_TEST_RECIPIENT="attacker@example.net",
+                                  bcc="attacker@example.net", cc="attacker@example.net")), None)
+    assert mod._ses.sent[0]["Destination"] == {"ToAddresses": ["franchise-inbox@example.com"]}
+
+
+@pytest.mark.parametrize("value", ["not-an-address", "a@example.com,b@example.com", "Team <a@example.com>"])
+def test_invalid_recipient_fails_closed(monkeypatch, value):
+    m = load(monkeypatch, FRANCHISE_RECIPIENT=value)
+    resp = m.lambda_handler(event(GOOD), None)
     assert resp["statusCode"] == 503
-    assert body_of(resp)["error"] == "unavailable"
-    assert mod._ses.sent == []
-    assert mod._ddb.calls == 0
+    assert m._ses.sent == [] and m._ddb.calls == 0, "nothing sent, no quota spent"
 
 
-def test_garbled_verification_response_fails_closed(mod):
-    mod._post_form = FakeVerify(raw="<html>502 Bad Gateway</html>")
-    resp = mod.lambda_handler(event(GOOD), None)
-    assert resp["statusCode"] == 503
-    assert mod._ses.sent == []
+# ------------------------------------------- Turnstile is gone entirely
 
-
-def test_missing_turnstile_secret_fails_closed(monkeypatch):
-    for k, v in ENV.items():
-        monkeypatch.setenv(k, v)
-    monkeypatch.setenv("TURNSTILE_SECRET", "")
-    import lambda_function
-    importlib.reload(lambda_function)
-    lambda_function._ddb, lambda_function._ses = FakeDynamoDB(), FakeSES()
-    lambda_function._post_form = FakeVerify()
-    resp = lambda_function.lambda_handler(event(GOOD), None)
-    assert resp["statusCode"] == 503
-    assert lambda_function._ses.sent == []
-    assert lambda_function._post_form.calls == []
-
-
-def test_verification_runs_before_quota_is_taken(mod):
-    """
-    A token that expired while someone filled the form should not cost them a
-    submission slot, and bot traffic should not drain the global daily cap.
-    """
-    mod._post_form = FakeVerify({"success": False, "error-codes": ["timeout-or-duplicate"]})
-    for _ in range(5):
-        assert mod.lambda_handler(event(GOOD), None)["statusCode"] == 403
-    assert mod._ddb.calls == 0
-    # and the real attempt that follows is not held back by any of them
-    mod._post_form = FakeVerify()
-    assert mod.lambda_handler(event(GOOD), None)["statusCode"] == 200
-
-
-def test_honeypot_short_circuits_before_cloudflare_is_called(mod):
-    payload = dict(GOOD)
-    payload[mod.HONEYPOT_FIELD] = "spam"
-    assert mod.lambda_handler(event(payload), None)["statusCode"] == 200
-    assert mod._post_form.calls == []
-    assert mod._ses.sent == []
-
-
-def test_invalid_fields_short_circuit_before_cloudflare_is_called(mod):
-    resp = mod.lambda_handler(event(dict(GOOD, email="nope")), None)
-    assert resp["statusCode"] == 400
-    assert mod._post_form.calls == []
-
-
-def test_rate_limit_still_applies_to_verified_submissions(mod):
-    assert mod.lambda_handler(event(GOOD), None)["statusCode"] == 200
-    second = mod.lambda_handler(event(GOOD), None)
-    assert second["statusCode"] == 429       # the limiter is still in charge
+def test_no_token_is_needed(mod):
+    no_token = {k: v for k, v in GOOD.items() if k != "turnstileToken"}
+    assert mod.lambda_handler(event(no_token), None)["statusCode"] == 200
     assert len(mod._ses.sent) == 1
+
+
+@pytest.mark.parametrize("token", ["an-old-token", "", None, 123, {"a": 1}])
+def test_a_token_from_an_old_cached_page_is_ignored(mod, token):
+    assert mod.lambda_handler(event(dict(GOOD, turnstileToken=token)), None)["statusCode"] == 200
+
+
+def test_works_without_any_turnstile_settings(monkeypatch):
+    for k in ("TURNSTILE_SECRET", "TURNSTILE_HOSTNAMES", "TURNSTILE_ACTION"):
+        monkeypatch.delenv(k, raising=False)
+    m = load(monkeypatch)
+    assert m.lambda_handler(event(GOOD), None)["statusCode"] == 200
+
+
+def test_leftover_turnstile_settings_are_harmless(monkeypatch):
+    m = load(monkeypatch, TURNSTILE_SECRET="old", TURNSTILE_HOSTNAMES="*", TURNSTILE_ACTION="x")
+    assert m.lambda_handler(event(GOOD), None)["statusCode"] == 200
+
+
+def test_no_outside_network_call_is_possible(mod):
+    src = open(os.path.join(os.path.dirname(HERE), "lambda_function.py")).read()
+    for gone in ("urllib", "challenges.cloudflare.com", "siteverify", "http.client", "import requests"):
+        assert gone not in src
+    assert not hasattr(mod, "verify_turnstile") and not hasattr(mod, "_post_form")
+
+
+# ------------------------------------------------------------ speed
+
+def test_aws_clients_fail_fast_and_retry_a_little(monkeypatch):
+    m = load(monkeypatch)
+    m._ddb = m._ses = None
+    ddb, ses = m._dynamodb(), m._sesclient()
+    for client, read, attempts in ((ddb, 2, 3), (ses, 4, 2)):
+        cfg = client.meta.config
+        assert cfg.read_timeout == read and cfg.connect_timeout <= 2
+        assert cfg.retries["mode"] == "standard"
+        assert cfg.retries["total_max_attempts"] == attempts
+
+
+def test_clients_are_built_when_the_function_starts(monkeypatch):
+    for k, v in ENV.items():
+        monkeypatch.setenv(k, v)
+    import lambda_function
+    importlib.reload(lambda_function)
+    assert lambda_function._ddb is not None and lambda_function._ses is not None
 
 
 # ------------------------------------------------------------- archive copy
@@ -659,7 +584,6 @@ def archived(mod, monkeypatch):
     mod._ddb = FakeDynamoDB()
     mod._ses = FakeSES()
     mod._sqs = FakeSQS()
-    mod._post_form = FakeVerify()
     return mod
 
 
@@ -684,7 +608,8 @@ def test_successful_send_queues_one_copy(archived):
     copy = queued(archived)[0]
     for name in ("firstName", "lastName", "email", "phone", "territory", "message"):
         assert copy[name] == GOOD[name]
-    assert "turnstileToken" not in copy
+    assert set(copy) == {"firstName", "lastName", "email", "phone", "territory", "message",
+                         "submissionId", "createdAt"}
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", copy["createdAt"])
     assert uuid.UUID(copy["submissionId"]).version == 4
 
