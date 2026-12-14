@@ -1,0 +1,17 @@
+.ctband { background: var(--bg); color: var(--fg); border-top: 2px solid var(--line); }
+.ctband__in {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: clamp(1.5rem, 4vw, 3rem);
+  flex-wrap: wrap;
+}
+.ctband__copy { flex: 1 1 22rem; min-width: 0; }
+.ctband__kick { color: var(--cyan-ink); }
+.ctband__h { margin-top: 0.4rem; }
+.ctband__sub { margin-top: 0.8rem; color: var(--fg-mute); max-width: 46ch; }
+.ctband__acts { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+@media (max-width: 640px) {
+  .ctband__acts { width: 100%; flex-direction: column; }
+  .ctband__acts .btn { width: 100%; }
+}

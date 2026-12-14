@@ -23,6 +23,13 @@ const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
  * in the markup will fill it; it is aria-hidden and tabIndex -1 so nobody
  * using a keyboard or a screen reader can reach it, and autoComplete="off"
  * with a name no autofill heuristic recognises keeps browsers out of it.
+ *
+ * `prefill` preselects values after mount (the contact form uses it for links
+ * like /contact/?topic=catering). It is applied in an effect, not as the
+ * initial state, so the prerendered HTML and the first client render agree,
+ * and it only fills a field that is still at its default, never over
+ * something the person has already typed. Values a select or segmented field
+ * does not offer are ignored.
  */
 export function InquiryForm({
   fields,
@@ -37,6 +44,7 @@ export function InquiryForm({
   successMessage = 'We have your details and will be in touch.',
   cooldownRemaining,
   onCooldownStart,
+  prefill,
 }) {
   const showNotice = useFormNotice()
   const blank = () => Object.fromEntries(fields.map((f) => [f.name, f.default ?? '']))
@@ -45,8 +53,36 @@ export function InquiryForm({
   const [hp, setHp] = useState('')
   const [status, setStatus] = useState('idle') // idle | sending | sent | error
   const [formError, setFormError] = useState(null)
-  const [cooldown, setCooldown] = useState(() => (cooldownRemaining ? cooldownRemaining() : 0))
+  // Starts at 0 and is read from storage after mount: the prerendered page
+  // always says "Send", and reading it during the first render would make a
+  // reload mid-cooldown fail to hydrate.
+  const [cooldown, setCooldown] = useState(0)
+  useEffect(() => {
+    if (cooldownRemaining) setCooldown(cooldownRemaining())
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
   const liveRef = useRef(null)
+
+  // A field may be overwritten while it still holds its default or the value
+  // the previous prefill put there, so a second topic link on the same page
+  // still switches the topic, but nothing the person chose is replaced.
+  const prefilled = useRef({})
+  const prefillKey = prefill ? JSON.stringify(prefill) : ''
+  useEffect(() => {
+    if (!prefill) return
+    setValues((v) => {
+      const next = { ...v }
+      fields.forEach((f) => {
+        const want = prefill[f.name]
+        if (want == null || want === '') return
+        if (f.options && !f.options.includes(want)) return
+        const cur = v[f.name] ?? ''
+        if (cur !== (f.default ?? '') && cur !== prefilled.current[f.name]) return
+        next[f.name] = want
+        prefilled.current[f.name] = want
+      })
+      return next
+    })
+  }, [prefillKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // One timer for the whole countdown, started whenever there is time left,
   // including on mount: the cooldown is persisted, so a reload mid-wait has to

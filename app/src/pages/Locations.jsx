@@ -1,4 +1,5 @@
 import { Seo } from '../components/Seo'
+import { ContactBand } from '../components/ContactBand'
 import { PAGES } from '../data/routes'
 import { locationsData } from '../data/structuredData'
 import { LocationFinder } from '../components/LocationFinder'
@@ -57,6 +58,14 @@ export default function Locations() {
           </ul>
         </section>
       </div>
+
+      <ContactBand
+        kicker="No shop near you yet?"
+        heading="Let us know."
+        sub="Ask about a shop, tell us where we should open next, or look into opening one yourself."
+        topic="location"
+        extra={{ to: '/franchise/', label: 'Franchise opportunities' }}
+      />
     </div>
   )
 }

@@ -45,3 +45,44 @@
   .contact__grid { grid-template-columns: 1fr; }
   .contact__side { position: static; }
 }
+
+.contact__eyebrow { display: block; margin-bottom: 0.6rem; color: var(--cyan-ink); font-size: var(--step--1); line-height: 1.2; }
+
+.contact__quick { margin-top: 1.4rem; display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.contact__chip {
+  padding: 0.6rem 1rem;
+  border: 2px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--paper);
+  font-weight: 800;
+  font-size: var(--step--1);
+  transition: border-color var(--t-fast), background var(--t-fast), color var(--t-fast);
+}
+.contact__chip:hover { border-color: var(--ink); }
+.contact__chip.on { background: var(--ink); color: var(--cream); border-color: var(--ink); }
+.contact__order { margin-top: 1.2rem; }
+
+.contact__card { scroll-margin-top: calc(var(--nav-h) + 1rem); }
+
+.contact__faqs { margin-top: 1.6rem; border-top: 2px solid var(--line); }
+.contact__qa { border-bottom: 2px solid var(--line); }
+.contact__qa summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  padding: 1.1rem 0;
+  font-weight: 800;
+  font-size: var(--step-1);
+}
+.contact__qa summary::-webkit-details-marker { display: none; }
+.contact__qa summary::after { content: '+'; font-size: 1.5em; line-height: 1; color: var(--orange); }
+.contact__qa[open] summary::after { content: '\2212'; }
+.contact__qa p { padding: 0 0 1.2rem; color: var(--ink-mute); max-width: 62ch; }
+.contact__faq-acts { margin-top: 2rem; display: flex; flex-wrap: wrap; gap: 0.75rem; }
+@media (max-width: 640px) {
+  .contact__faq-acts { flex-direction: column; }
+  .contact__faq-acts .btn { width: 100%; }
+}

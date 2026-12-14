@@ -15,6 +15,7 @@ import { CateringBand } from '../components/CateringBand'
 import { FranchiseStrip } from '../components/FranchiseStrip'
 import { SocialBand } from '../components/SocialBand'
 import { FinalCTA } from '../components/FinalCTA'
+import { ContactBand } from '../components/ContactBand'
 import { BOX_WORDS, BOX_STRIPE_TONE, TICKER } from '../data/site'
 
 export default function Home() {
@@ -56,6 +57,11 @@ export default function Home() {
       {/* cream, overlapping */}
       <SocialBand />
       <WordStripe words={TICKER} tone="ink" size="sm" separator="·" speed={44} />
+      <ContactBand
+        kicker="Catering, feedback, questions"
+        heading="Talk to us."
+        extra={{ to: '/catering/', label: 'Catering' }}
+      />
       {/* cyan takeover */}
       <FinalCTA />
     </>

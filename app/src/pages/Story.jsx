@@ -70,6 +70,7 @@ export default function Story() {
               {ORDER_LABEL} <ArrowRight />
             </a>
             <Link className="btn btn-line btn-lg" to="/locations/">Find a shop</Link>
+            <Link className="btn btn-line btn-lg" to="/contact/">Contact us</Link>
           </div>
         </div>
       </section>

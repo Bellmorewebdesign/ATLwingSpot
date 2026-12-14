@@ -4,6 +4,7 @@ import { MENU_CATEGORIES, MENU_ITEMS } from '../data/menu'
 import { ORDER_URL, ORDER_LABEL } from '../data/site'
 import { asset } from '../lib/asset'
 import { Seo } from '../components/Seo'
+import { ContactBand } from '../components/ContactBand'
 import { PAGES } from '../data/routes'
 import { menuData } from '../data/structuredData'
 import { ArrowRight, Search } from '../components/Icons'
@@ -179,6 +180,13 @@ export default function Menu() {
           )}
         </div>
       </div>
+
+      <ContactBand
+        kicker="Questions about the menu?"
+        heading="Just ask."
+        sub="Menu items and sauces vary by shop. Ask about a dish, a shop or a big order and we will get back to you by email."
+        extra={{ to: '/locations/', label: 'Find a shop' }}
+      />
     </div>
   )
 }

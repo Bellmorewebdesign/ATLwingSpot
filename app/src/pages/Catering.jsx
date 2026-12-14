@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import { contactHref } from '../lib/contactLink'
 import { CATERING_PACKAGES } from '../data/catering'
 import { asset } from '../lib/asset'
 import { Seo } from '../components/Seo'
@@ -87,9 +88,14 @@ export default function Catering() {
               to your event and give them a call.
             </p>
           </div>
-          <Link className="btn btn-orange btn-lg cat__order-cta" to="/catering/book/">
-            Set up catering <ArrowRight />
-          </Link>
+          <div className="cat__order-acts">
+            <Link className="btn btn-orange btn-lg cat__order-cta" to="/catering/book/">
+              Set up catering <ArrowRight />
+            </Link>
+            <Link className="btn btn-line btn-lg" to={contactHref({ topic: 'catering' })}>
+              Ask a question
+            </Link>
+          </div>
         </div>
       </section>
     </div>

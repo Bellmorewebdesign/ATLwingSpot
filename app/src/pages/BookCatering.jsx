@@ -1,6 +1,7 @@
 import { useRef, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { Seo } from '../components/Seo'
+import { ContactBand } from '../components/ContactBand'
 import { PAGES } from '../data/routes'
 import { ZipLookup } from '../components/ZipLookup'
 import { ArrowRight, ArrowLeft } from '../components/Icons'
@@ -77,6 +78,14 @@ export default function BookCatering() {
           <Link className="btn btn-ink btn-lg" to="/catering/">See the trays <ArrowRight /></Link>
         </div>
       </section>
+
+      <ContactBand
+        kicker="Planning something big?"
+        heading="Ask about catering."
+        sub="Not sure which shop, how many trays or what to order? Send us the details and we will get back to you by email."
+        topic="catering"
+        cta="Ask a catering question"
+      />
     </div>
   )
 }

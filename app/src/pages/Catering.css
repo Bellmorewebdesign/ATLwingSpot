@@ -91,8 +91,11 @@
 }
 .cat__order-sub { margin-top: 0.8rem; color: var(--ink-mute); max-width: 44ch; }
 .cat__order-cta { flex-shrink: 0; }
+.cat__order-acts { display: flex; flex-wrap: wrap; gap: 0.7rem; flex-shrink: 0; }
 
 @media (max-width: 680px) {
   .cat__order-in { display: grid; justify-items: stretch; }
   .cat__order-cta { width: 100%; justify-content: center; }
+  .cat__order-acts { display: grid; }
+  .cat__order-acts .btn { width: 100%; justify-content: center; }
 }

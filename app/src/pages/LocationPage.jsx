@@ -5,7 +5,9 @@ import { PAGES } from '../data/routes'
 import { ORDER_LABEL, BRAND } from '../data/site'
 import {
   LOCATIONS, findLocationBySlug, locationPage, locationPath, mapsUrl, mapEmbedUrl, formatPhone, stateName, shopOrderUrl,
+  locationSlug,
 } from '../data/locations'
+import { contactHref } from '../lib/contactLink'
 import { lateNight } from '../data/hours'
 import { locationData } from '../data/structuredData'
 import './LocationPage.css'
@@ -91,6 +93,9 @@ export default function LocationPage({ fallback = null }) {
                 Directions <ArrowUpRight size={14} />
               </a>
               {tel && <a className="btn btn-line" href={tel}>Call</a>}
+              <Link className="btn btn-line" to={contactHref({ shop: locationSlug(loc) })}>
+                Message us
+              </Link>
             </div>
             <a className="shop__google" href={mapsUrl(loc)} target="_blank" rel="noopener noreferrer">
               Reviews and photos on Google <ArrowUpRight size={13} />
@@ -150,6 +155,22 @@ export default function LocationPage({ fallback = null }) {
             </ul>
           </section>
         )}
+
+        <section className="shop__ask" aria-labelledby="shop-ask">
+          <h2 className="dsp shop__h" id="shop-ask">Questions for {loc.name}?</h2>
+          <p className="shop__ask-d">
+            Catering, a past order or feedback on your visit. Send a note and we will get back to
+            you by email.
+          </p>
+          <div className="shop__ask-acts">
+            <Link className="btn btn-orange" to={contactHref({ shop: locationSlug(loc) })}>
+              Contact {loc.name} <ArrowRight />
+            </Link>
+            <Link className="btn btn-line" to={contactHref({ topic: 'catering', shop: locationSlug(loc) })}>
+              Ask about catering
+            </Link>
+          </div>
+        </section>
 
         <p className="shop__all">
           <Link to={PAGES.locations.path}>All {LOCATIONS.length} ATL Wing Spot locations <ArrowRight /></Link>

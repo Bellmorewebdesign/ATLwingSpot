@@ -149,3 +149,46 @@ export function breadcrumbData(...pages) {
     })),
   }
 }
+
+// The contact page: a ContactPage about the brand, plus the FAQ it shows.
+// `faqs` is the same list the page renders, as { q, a } with plain-text
+// answers, so the markup can never say more than the page does.
+export function contactPageData(faqs) {
+  const url = canonicalUrl(PAGES.contact.path)
+  return {
+    '@context': 'https://schema.org',
+    '@graph': [
+      {
+        '@type': 'ContactPage',
+        '@id': `${url}#page`,
+        url,
+        name: `Contact ${SITE_NAME}`,
+        description: PAGES.contact.description,
+        about: { '@id': ORG_ID },
+        isPartOf: { '@id': SITE_ID },
+      },
+      {
+        '@type': 'Organization',
+        '@id': ORG_ID,
+        name: SITE_NAME,
+        url: canonicalUrl(PAGES.home.path),
+        contactPoint: {
+          '@type': 'ContactPoint',
+          contactType: 'customer service',
+          url,
+          areaServed: 'US',
+          availableLanguage: 'English',
+        },
+      },
+      {
+        '@type': 'FAQPage',
+        '@id': `${url}#faq`,
+        mainEntity: faqs.map((f) => ({
+          '@type': 'Question',
+          name: f.q,
+          acceptedAnswer: { '@type': 'Answer', text: f.a },
+        })),
+      },
+    ],
+  }
+}

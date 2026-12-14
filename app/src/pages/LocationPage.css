@@ -99,6 +99,16 @@
 .shop__other-name { font-family: var(--font-display); text-transform: uppercase; font-size: clamp(1.2rem, 2.6vw, 1.6rem); line-height: 1; }
 .shop__other-addr { flex: 1; color: var(--fg-mute); font-size: var(--step--1); }
 .shop__other:hover .shop__other-name { color: var(--orange-deep); }
+.shop__ask {
+  margin-top: clamp(3rem, 7vw, 5rem);
+  padding: clamp(1.4rem, 3vw, 2.2rem);
+  background: var(--paper);
+  border: 2px solid var(--line);
+  border-radius: var(--r-lg);
+}
+.shop__ask-d { margin-top: 0.7rem; color: var(--fg-mute); max-width: 52ch; }
+.shop__ask-acts { margin-top: 1.2rem; display: flex; flex-wrap: wrap; gap: 0.6rem; }
+@media (max-width: 640px) { .shop__ask-acts .btn { width: 100%; } }
 .shop__all { margin-top: 2rem; font-weight: 800; }
 .shop__all a { color: var(--fg); display: inline-flex; align-items: center; gap: 0.5rem; }
 

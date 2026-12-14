@@ -98,8 +98,9 @@ export const PAGES = {
   contact: {
     path: '/contact/',
     name: 'Contact',
-    title: 'Contact Us',
-    description: 'Get in touch with ATL Wing Spot about an order, catering, franchising or one of our shops.',
+    title: 'Contact Us: Catering, Orders & Feedback',
+    description:
+      'Contact ATL Wing Spot about catering, an order, one of our shops or franchising. Send a message and we reply by email. Halal wings in NY, NJ, PA, TX and CA.',
   },
 }
 

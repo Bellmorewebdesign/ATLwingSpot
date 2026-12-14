@@ -77,3 +77,5 @@
   .foot__cols { grid-template-columns: 1fr 1fr; }
   .foot__mark { grid-column: 1 / -1; justify-self: start; text-align: left; }
 }
+
+.foot__contact { align-self: flex-start; margin-top: 0.6rem; }

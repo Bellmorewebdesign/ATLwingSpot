@@ -8,9 +8,7 @@ export const NAV_LINKS = [
   { label: 'Catering', to: PAGES.catering.path },
   { label: 'Our Story', to: PAGES.story.path },
   { label: 'Franchise', to: PAGES.franchise.path },
-]
-
-export const FOOTER_LINKS = [
-  ...NAV_LINKS,
   { label: 'Contact', to: PAGES.contact.path },
 ]
+
+export const FOOTER_LINKS = NAV_LINKS

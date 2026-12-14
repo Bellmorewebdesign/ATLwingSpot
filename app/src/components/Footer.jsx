@@ -3,7 +3,7 @@ import { FOOTER_LINKS } from '../data/navigation'
 import { SOCIAL, BOX_WORDS, BOX_STRIPE_TONE } from '../data/site'
 import { asset } from '../lib/asset'
 import { WordStripe } from './WordStripe'
-import { Instagram, TikTok } from './Icons'
+import { Instagram, TikTok, ArrowRight } from './Icons'
 import './Footer.css'
 
 export function Footer() {
@@ -42,7 +42,9 @@ export function Footer() {
               <TikTok size={16} /> TikTok
             </a>
             <Link className="foot__link" to="/locations/">All locations</Link>
-            <Link className="foot__link" to="/contact/">Contact</Link>
+            <Link className="btn btn-orange btn-sm foot__contact" to="/contact/">
+              Contact us <ArrowRight />
+            </Link>
           </div>
 
           <p className="dsp foot__mark">Stay<br /><span className="t-orange">Saucy.</span></p>

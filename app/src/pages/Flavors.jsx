@@ -1,4 +1,5 @@
 import { Seo } from '../components/Seo'
+import { ContactBand } from '../components/ContactBand'
 import { PAGES } from '../data/routes'
 import { FlavorStage } from '../components/FlavorStage'
 import { SauceMeter } from '../components/SauceMeter'
@@ -22,6 +23,13 @@ export default function Flavors() {
           </p>
         </div>
       </section>
+
+      <ContactBand
+        kicker="Got a favorite?"
+        heading="Tell us about it."
+        sub="Ask what's on the board at your shop, suggest a sauce, or tell us which one you can't stop ordering."
+        extra={{ to: '/menu/', label: 'See the menu' }}
+      />
     </div>
   )
 }
